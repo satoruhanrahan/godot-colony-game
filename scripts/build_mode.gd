@@ -28,6 +28,7 @@ const WaterMap = preload("res://scripts/water_map.gd")
 # In front of an object on a floor (the crate's use_spot).
 const ROOM_FRONT_OFFSET: Vector2 = Vector2(0, 7)
 const EDGE_TEXT: String = "Too close to the edge."
+const SHORE_TEXT: String = "Too close to the shore."
 # The key named in the Build button's text ("Build (B)"). The key itself is B.
 @export var shortcut_hint: String = "B"
 
@@ -49,6 +50,7 @@ func _ready() -> void:
 		unlocks.name = "UnlockManager"
 		add_child(unlocks)
 	unlocks.changed.connect(_on_unlocks_changed)
+	Unlocks.changed.connect(_on_star_changed)
 	menu = load("res://scripts/build_menu.gd").new()
 	menu.name = "BuildMenu"
 	add_child(menu)
@@ -70,6 +72,20 @@ func _exit_tree() -> void:
 func _on_unlocks_changed() -> void:
 	if is_instance_valid(menu):
 		menu.refresh()
+
+# A campaign star was unlocked or locked: the hidden cards appear or go (the menu is built again).
+func _on_star_changed() -> void:
+	if is_instance_valid(menu):
+		menu.rebuild()
+	if active and building_types.size() > 0 and is_hidden(building_types[clampi(type_index, 0, building_types.size() - 1)]):
+		for i in building_types.size():
+			if not _locked(building_types[i]):
+				_select_type(i)
+				break
+
+# HIDDEN MEANS ABSENT (unlocks.gd): a building whose campaign star is not unlocked is not in the menu, cannot be chosen and says nothing about itself.
+func is_hidden(type: BuildingType) -> bool:
+	return Unlocks.hides_building(type.type_name)
 
 # Is this building still locked by what has not been unlocked yet (not by where he stands)?
 func is_unlock_locked(type: BuildingType) -> bool:
@@ -102,7 +118,7 @@ func _set_active(value: bool) -> void:
 # In the opening, until the first pit saw is built, the plank-cost buildings are locked (their
 # planks are kept for the pit saw).
 func _locked(type: BuildingType) -> bool:
-	if is_unlock_locked(type):
+	if is_hidden(type) or is_unlock_locked(type):
 		return true
 	if type.indoor_only:
 		var room: Node2D = _room_he_is_in()
@@ -115,6 +131,8 @@ func _locked(type: BuildingType) -> bool:
 
 # The sentence that says why an option is locked.
 func _locked_hint(type: BuildingType) -> String:
+	if is_hidden(type):
+		return ""
 	if is_unlock_locked(type):
 		return unlocks.reason(type.unlock_requirement)
 	if not type.indoor_only and _room_he_is_in() != null:
@@ -146,6 +164,9 @@ func _say(text: String) -> void:
 # Shows the chosen type on the ghost (and in the menu).
 func _select_type(index: int) -> void:
 	index = clampi(index, 0, building_types.size() - 1)
+	# A hidden building cannot be chosen at all (and says nothing).
+	if is_hidden(building_types[index]):
+		return
 	# A building that is still locked cannot be chosen (by click, number key or wheel): it says what is needed.
 	if is_unlock_locked(building_types[index]):
 		_say(unlocks.reason(building_types[index].unlock_requirement))
@@ -169,7 +190,7 @@ func _cycle(step: int) -> void:
 	# (the ones still locked are skipped)
 	for i in count:
 		var next: int = (type_index + step * (i + 1) + count * 4) % count
-		if not is_unlock_locked(building_types[next]):
+		if not is_unlock_locked(building_types[next]) and not is_hidden(building_types[next]):
 			_select_type(next)
 			return
 
@@ -319,6 +340,9 @@ func check_indoor(type: BuildingType, origin: Vector2, throttled: bool) -> Dicti
 	var room: Node2D = _room_he_is_in()
 	if room == null or not type.indoor_kinds.has(room.kind):
 		return {"ok": false, "amber": false, "text": "Not here."}
+	# underground: cells, not free placement (a torch on the floor or on a wall beside it)
+	if room.kind == "mine":
+		return room.check_torch(type, origin)
 	if not room.has_room_for(type):
 		return {"ok": false, "amber": false, "text": room.cannot_fit_text(type.indoor_limit_key)}
 	var cover: Rect2 = floor_cover(type, origin)
@@ -337,16 +361,24 @@ func check_indoor(type: BuildingType, origin: Vector2, throttled: bool) -> Dicti
 	# solid things must not shut the way
 	if not type.flat_decal and room.blocks_route(base_rect_at(type, origin), throttled):
 		return {"ok": false, "amber": false, "text": "Would block the way."}
+	if PlankGuard.blocks(get_tree(), PlankGuard.type_cost(type)):
+		return {"ok": false, "amber": false, "text": PlankGuard.TEXT}
 	return {"ok": true, "amber": false, "text": ""}
 
 # Is a person's spot in front of a new outdoor building far enough inside the map?
 func front_spot_ok(spot: Vector2) -> bool:
 	var inner: Rect2 = map_rect.grow(-edge_margin_cells * CELL)
-	return spot.x >= inner.position.x and spot.x <= inner.end.x and spot.y >= inner.position.y and spot.y <= inner.end.y
+	if not (spot.x >= inner.position.x and spot.x <= inner.end.x and spot.y >= inner.position.y and spot.y <= inner.end.y):
+		return false
+	# (the coast is an edge too: the spot is edge_margin_cells away from the ocean)
+	return not WaterMap.cell_near_ocean(WaterMap.tile_of(spot), edge_margin_cells)
 
 # The origin (bottom centre) of the ghost: the exact pixel under the cursor with the footprint centred on it; with the snap key
 # held it is the grid cell as before.
 func free_origin(type: BuildingType) -> Vector2:
+	var in_room: Node2D = _room_he_is_in()
+	if in_room != null and in_room.kind == "mine":
+		return in_room.snap_origin(get_global_mouse_position())
 	if Input.is_key_pressed(snap_modifier):
 		return _origin_for(_top_left_under_mouse(type), type)
 	var m: Vector2 = get_global_mouse_position()
@@ -389,6 +421,9 @@ func check_outdoor(type: BuildingType, origin: Vector2, throttled: bool) -> Dict
 		return {"ok": false, "amber": false, "text": EDGE_TEXT}
 	if WaterMap.rect_has_water(grown):
 		return {"ok": false, "amber": false, "text": "Can't build on water."}
+	# nothing within one cell of the ocean (the beach strip)
+	if WaterMap.rect_near_ocean(rect, 1):
+		return {"ok": false, "amber": false, "text": SHORE_TEXT}
 	if Footprints.rect_blocked(get_tree(), grown) or PlankPiles.item_in_rect(get_tree(), grown):
 		return {"ok": false, "amber": false, "text": "Something is in the way."}
 	for group in ["berry_bushes", "beds", "toolboxes"]:
@@ -406,6 +441,9 @@ func check_outdoor(type: BuildingType, origin: Vector2, throttled: bool) -> Dict
 	# it must not cut anything off that could be reached
 	if _would_block(type, origin, throttled):
 		return {"ok": false, "amber": false, "text": "Would block the way."}
+	# the planks the pit saw needs are not for anything else (until one is built): said last, once the place itself is fine
+	if PlankGuard.blocks(get_tree(), PlankGuard.type_cost(type)):
+		return {"ok": false, "amber": false, "text": PlankGuard.TEXT}
 	var plots: Node = get_tree().get_first_node_in_group("plot_manager")
 	var amber: bool = plots != null and plots.plots_in_rect(rect)
 	return {"ok": true, "amber": amber, "text": ""}
@@ -421,6 +459,8 @@ func check_object(rect: Rect2, base: Rect2, ignore: Node, throttled: bool) -> Di
 		return {"ok": false, "amber": false, "text": EDGE_TEXT}
 	if WaterMap.rect_has_water(grown):
 		return {"ok": false, "amber": false, "text": "Can't build on water."}
+	if WaterMap.rect_near_ocean(rect, 1):
+		return {"ok": false, "amber": false, "text": SHORE_TEXT}
 	if Footprints.rect_blocked(get_tree(), grown) or PlankPiles.item_in_rect(get_tree(), grown):
 		return {"ok": false, "amber": false, "text": "Something is in the way."}
 	for group in ["berry_bushes", "beds", "toolboxes"]:

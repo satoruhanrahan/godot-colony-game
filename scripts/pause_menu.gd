@@ -167,12 +167,11 @@ func _apply(value: bool) -> void:
 	_cancel_restart()
 	if paused:
 		_refresh_text()
-		get_tree().paused = true
-		AudioManager.hold(true)
+		Ui.update_pause()
 		Ui.sfx("ui_open")
 	else:
-		get_tree().paused = false
-		AudioManager.hold(false)
+		# (a letter still being read keeps the game stopped)
+		Ui.update_pause()
 		Ui.sfx("ui_close")
 	_show_panel(paused)
 
@@ -210,6 +209,7 @@ func _cancel_restart() -> void:
 
 func _restart() -> void:
 	paused = false
+	Ui.reading_letter = false
 	AudioManager.hold(false)
 	get_tree().paused = false
 	var fast: Node = get_node_or_null("/root/FastForward")

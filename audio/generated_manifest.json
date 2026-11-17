@@ -109,6 +109,24 @@
    "variant": 3,
    "seconds": 0.5
   },
+  "cave_drip_1.wav": {
+   "sha256": "bb27308e016fafd74232ee1b2fd21232bb91229567e303936d5232eb25b413ab",
+   "sound": "cave_drip",
+   "variant": 1,
+   "seconds": 0.316
+  },
+  "cave_drip_2.wav": {
+   "sha256": "0d90a45e1b0ad1727fb9f46262541b369b9885df7fb029a41876d90737527ac7",
+   "sound": "cave_drip",
+   "variant": 2,
+   "seconds": 0.329
+  },
+  "cave_drip_3.wav": {
+   "sha256": "6d5c6bdc4cf86ba728382fdca1fe380b601f1896fc6fdfa222ddf037a1ce02ad",
+   "sound": "cave_drip",
+   "variant": 3,
+   "seconds": 0.3
+  },
   "chop_hit_1.wav": {
    "sha256": "1d2d4b9bf0ea493862da83f75d3ae17537d017fbdba44a28b124680b0ae0339c",
    "sound": "chop_hit",
@@ -415,6 +433,48 @@
    "variant": 3,
    "seconds": 0.4
   },
+  "letter_chime_1.wav": {
+   "sha256": "d423ca77c619f88ae45e8f76a1f6c9042588db61bb37bf73fc5d62b2e3083e00",
+   "sound": "letter_chime",
+   "variant": 1,
+   "seconds": 1.1
+  },
+  "letter_chime_2.wav": {
+   "sha256": "e17d636590c94e9aedbc19dc5da3cea3fdd5a570eb4723bb4deeeb1719212dad",
+   "sound": "letter_chime",
+   "variant": 2,
+   "seconds": 1.1
+  },
+  "letter_chime_3.wav": {
+   "sha256": "ec36a672eb859aca586d46fe2c09e7c34caf8e79b00c86787cb5ff5332f61b02",
+   "sound": "letter_chime",
+   "variant": 3,
+   "seconds": 1.1
+  },
+  "ocean_loop.wav": {
+   "sha256": "54321130bde0049561bd5595f1b8a7d4b692dc831f9cfdebc53e461338bc01dd",
+   "sound": "ocean_loop",
+   "variant": 1,
+   "seconds": 50.0
+  },
+  "pick_stone_1.wav": {
+   "sha256": "1b927c610b5552cdad99b8dde5295e12838be11b4b16b9d0ae91b317d7ea6b35",
+   "sound": "pick_stone",
+   "variant": 1,
+   "seconds": 0.214
+  },
+  "pick_stone_2.wav": {
+   "sha256": "1af811f4abe69aeeb01a2c9d25cdac8bd12726a35816810a5d4eb7dbfc14c91c",
+   "sound": "pick_stone",
+   "variant": 2,
+   "seconds": 0.22
+  },
+  "pick_stone_3.wav": {
+   "sha256": "51f6ff19f75b4fbf6adb60b1bb45ccc46097d1f11571738aa19d3a62b1c87d74",
+   "sound": "pick_stone",
+   "variant": 3,
+   "seconds": 0.18
+  },
   "pickup_1.wav": {
    "sha256": "b03cce21918179ee51705892290859cb36bf271ae168b73be63f7f5aadcc5221",
    "sound": "pickup",
@@ -469,6 +529,42 @@
    "variant": 3,
    "seconds": 0.55
   },
+  "reveal_chime_1.wav": {
+   "sha256": "e33c9563396c5c92edf5a3f583e83918d0ba1c226f5f8734240cf0b4455a56b2",
+   "sound": "reveal_chime",
+   "variant": 1,
+   "seconds": 1.4
+  },
+  "reveal_chime_2.wav": {
+   "sha256": "12a316182d3a7412ddfe22f52dbff0cdd2733434287283ea3f83c214e14f3d0b",
+   "sound": "reveal_chime",
+   "variant": 2,
+   "seconds": 1.4
+  },
+  "reveal_chime_3.wav": {
+   "sha256": "6e2b4cd2c247d0219423b3855a016798a32482cb81642f79aed29b0dc60630de",
+   "sound": "reveal_chime",
+   "variant": 3,
+   "seconds": 1.4
+  },
+  "rock_crumble_1.wav": {
+   "sha256": "6f6fd3389cc36887783009e6e8948de235f7c69231d12e8885fe8f5193c3113b",
+   "sound": "rock_crumble",
+   "variant": 1,
+   "seconds": 0.506
+  },
+  "rock_crumble_2.wav": {
+   "sha256": "f6ce43a4fab76937877511fc706fbad3020a69d5b7e40a5849cadc84d25ff89f",
+   "sound": "rock_crumble",
+   "variant": 2,
+   "seconds": 0.506
+  },
+  "rock_crumble_3.wav": {
+   "sha256": "23a5bc6541d998491de98c0ef4a102754f42e1a969b05631de7631e024ec1495",
+   "sound": "rock_crumble",
+   "variant": 3,
+   "seconds": 0.514
+  },
   "saw_loop_1.wav": {
    "sha256": "8cacc1fbdc5a9f449e1c2616e99cb2182c0cb979fa87ad7ef2ff9dd0aab9576e",
    "sound": "saw_loop",
@@ -504,6 +600,12 @@
    "sound": "scoop",
    "variant": 3,
    "seconds": 0.45
+  },
+  "ship_horn.wav": {
+   "sha256": "e13dda970ebe94eebb74eb6ad41bc83ec08fba91b4f26b64102ac3b83366814f",
+   "sound": "ship_horn",
+   "variant": 1,
+   "seconds": 1.6
   },
   "sow_1.wav": {
    "sha256": "ea74eb391c99985e02650c3359d61dc3080cf433efe2423fa2ce9ea0ec9214ed",
@@ -576,6 +678,24 @@
    "sound": "step_grass",
    "variant": 3,
    "seconds": 0.16
+  },
+  "step_stone_1.wav": {
+   "sha256": "99949b98436b2270aa24d546ebc1a49ea0d9606dcdc002063e6f5658fe791913",
+   "sound": "step_stone",
+   "variant": 1,
+   "seconds": 0.2
+  },
+  "step_stone_2.wav": {
+   "sha256": "5f146782f68a319de1b30232a8894849ce73648766f5fed1962bd466a862efde",
+   "sound": "step_stone",
+   "variant": 2,
+   "seconds": 0.2
+  },
+  "step_stone_3.wav": {
+   "sha256": "afa94e641d6104c60c95666de2c6813547b7ba17c7873b4079b0803350c63019",
+   "sound": "step_stone",
+   "variant": 3,
+   "seconds": 0.2
   },
   "step_water_1.wav": {
    "sha256": "02ec0b13e586ff945550345295f492b438700379c22eacca87acac9a06924157",

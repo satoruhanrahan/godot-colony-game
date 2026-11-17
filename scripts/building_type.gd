@@ -30,6 +30,8 @@ extends Resource
 # Other things the blueprint needs delivered by hand ("branch": 3, "flat_stone": 3 for the campfire), by item kind.
 @export var materials: Dictionary = {}
 @export var build_time: float = 12.0
+# Finished the moment everything it needs has been delivered (no hammer: the Torch).
+@export var instant: bool = false
 # How many colonists can live here (one bed each).
 @export var capacity: int = 1
 # Where a new resident stands to move in, relative to the building's origin (the bottom

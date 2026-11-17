@@ -56,7 +56,7 @@ static func get_for(tree: SceneTree) -> Node2D:
 
 func _ready() -> void:
 	add_to_group("plot_manager")
-	z_index = -1
+	z_index = DrawLayers.GROUND_DECOR
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_tex = {
 		"tilled": load("res://sprites/tilled_soil.png"),
@@ -458,7 +458,8 @@ var _hover_text: String = ""
 class PlotHover extends Node2D:
 	var manager: Node2D
 	func _ready() -> void:
-		z_index = 100
+		z_as_relative = false   # (a child of the flat plots, but a label: on the labels layer, not relative to the plots' layer)
+		z_index = DrawLayers.LABELS
 		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	func _draw() -> void:
 		if manager == null or not manager.hover_on:

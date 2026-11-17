@@ -33,6 +33,11 @@ var fade_elapsed: float = 0.0
 
 func _ready() -> void:
 	add_to_group("trees")
+	# (the trunk is a heavy item of the kind "log": heavy_item.gd)
+	var trunk_node: Node = get_node_or_null("Trunk")
+	if trunk_node != null:
+		trunk_node.set_meta(&"heavy_kind", &"log")
+		trunk_node.add_to_group("heavy_items")
 
 func _process(delta: float) -> void:
 	if falling:

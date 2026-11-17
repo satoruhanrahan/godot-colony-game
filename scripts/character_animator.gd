@@ -32,7 +32,60 @@ const WORK: Dictionary = {
 	&"pull": {"anim": &"pull", "strike": PULL_STRIKE_FRAME, "shift": &""},
 	&"bedbreak": {"anim": &"pull", "strike": PULL_STRIKE_FRAME, "shift": &""},
 	&"pick": {"anim": &"pull", "strike": PULL_STRIKE_FRAME, "shift": &""},
+	# The farm and kitchen works (32x32 canvases drawn with the body where the 16x16 walk has it: no shift). "mode": "loop" = the animation runs at its own speed
+	# (the json's 100 ms a frame, slower when he is tired) for as long as the work goes on and loops, the hit coming from the action's own timer; "fit" = one
+	# action is one run of it, stretched to the action's time (a pour is longer than the 0.4 s an action takes).
+	&"till": {"anim": &"till", "mode": &"loop", "shift": &""},
+	&"sow": {"anim": &"sow", "mode": &"loop", "shift": &""},
+	&"harvest": {"anim": &"harvest", "mode": &"loop", "shift": &""},
+	&"thresh": {"anim": &"thresh", "mode": &"loop", "shift": &""},
+	&"scoop": {"anim": &"scoop", "mode": &"loop", "shift": &""},
+	&"spark": {"anim": &"spark", "mode": &"loop", "shift": &""},
+	&"knead": {"anim": &"knead", "mode": &"loop", "shift": &""},
+	&"grind_in": {"anim": &"grind_in", "mode": &"loop", "shift": &""},
+	&"grind": {"anim": &"grind", "mode": &"loop", "shift": &""},
+	&"water": {"anim": &"water", "mode": &"fit", "shift": &""},
+	&"pour": {"anim": &"pour", "mode": &"fit", "shift": &""},
+	# The Smith at the Forge (repairing and making tools). The art is sprites/main_character_smithing.png (7 frames of 32x32): ensure_smith_art() adds it to the frames as
+	# "smith" when the file is there; without it the hammer's animation is played and a warning says once that "smith" is missing (anim_of).
+	&"smith": {"anim": &"smith", "mode": &"loop", "shift": &""},
+	# Quarrying a boulder with the pickaxe, and mining (ore, later) with it: both are the picture of sprites/main_character_mining.png (7 frames of 32x32), added as "quarry" and
+	# as "mining" by ensure_extra_art(); without the file the hammer's animation is played and a warning says once that it is missing.
+	&"quarry": {"anim": &"quarry", "mode": &"loop", "shift": &""},
+	&"mining": {"anim": &"mining", "mode": &"loop", "shift": &""},
+	# Smelting iron ore at the Forge: no picture of its own yet (the hammer's plays, with one warning, see anim_of). It wears no tool.
+	&"smelt": {"anim": &"smelt", "mode": &"loop", "shift": &""},
+	# Forging an iron bloom into an ingot at the Forge (the hammer on the anvil): no picture of its own yet (the hammer's plays, with one warning, see anim_of). The hammer wears (forge.gd).
+	&"forge": {"anim": &"forge", "mode": &"loop", "shift": &""},
 }
+# The works that play another work's picture until their own is drawn.
+const FALLBACK_ANIM: Dictionary = {&"smith": &"hammer", &"quarry": &"hammer", &"mining": &"hammer", &"smelt": &"hammer", &"forge": &"hammer"}
+const SMITH_ART: String = "res://sprites/main_character_smithing.png"
+const MINING_ART: String = "res://sprites/main_character_mining.png"
+const CARRY_PICKAXE_ART: String = "res://sprites/main_character_carrying_pickaxe.png"
+const CARRY_IRON_ORE_ART: String = "res://sprites/main_character_carrying_iron_ore.png"
+const CARRY_CHARCOAL_ART: String = "res://sprites/main_character_carrying_charcoal.png"
+const CARRY_CLAY_ART: String = "res://sprites/main_character_carrying_clay.png"
+# The art files that are added to a SpriteFrames in memory when it does not have the animation: {animation: [file, loops]}. (The player's frames resource on disk is never touched.)
+const EXTRA_ART: Dictionary = {
+	&"smith": [SMITH_ART, true],
+	&"quarry": [MINING_ART, true],
+	&"mining": [MINING_ART, true],
+	&"carry_pickaxe": [CARRY_PICKAXE_ART, true],
+	&"carry_pickaxe_idle": [CARRY_PICKAXE_ART, true],
+	# Iron ore in his arms (6 frames walking, the first one standing), the same shape as the stone's: the item id is iron_ore, so "carry_iron_ore" / "carry_iron_ore_idle".
+	&"carry_iron_ore": [CARRY_IRON_ORE_ART, true],
+	&"carry_iron_ore_idle": [CARRY_IRON_ORE_ART, true],
+	# Charcoal and clay in his arms (the same shape as the stone's and the ore's). The bloom has no carrying art: it is shown by the overlay above the head (needs_overlay).
+	&"carry_charcoal": [CARRY_CHARCOAL_ART, true],
+	&"carry_charcoal_idle": [CARRY_CHARCOAL_ART, true],
+	&"carry_clay": [CARRY_CLAY_ART, true],
+	&"carry_clay_idle": [CARRY_CLAY_ART, true],
+}
+# The carried item a work animation already shows in his hands (its overlay above his head is not drawn then): the grinding shows the sheaf, the mining the pickaxe he swings.
+const WORK_SHOWS: Dictionary = {&"grind_in": [&"wheat_sheaf"], &"quarry": [&"pickaxe"], &"mining": [&"pickaxe"]}
+# The time one action takes at full efficiency for a work with no swing of its own (WorkActions.seconds): what the "loop" animations are scaled from.
+const NOMINAL_ACTION_SECONDS: float = 0.4
 const DEFAULT_SHIFT: Dictionary = {&"chop": Vector2(2, -16), &"dig": Vector2(3, -9)}
 
 # What has been said already (once per missing name), and how many warnings in all (for the self-check).
@@ -110,6 +163,8 @@ static func needs_overlay(anim: StringName, carried: Dictionary) -> bool:
 	var key: StringName = carry_key(carried)
 	if key == &"":
 		return false
+	if WORK_SHOWS.get(anim, []).has(key):
+		return false
 	return anim != StringName("carry_" + key) and anim != StringName("carry_%s_idle" % key)
 
 # Does the player's art show this carried thing in both its walking and its standing picture?
@@ -154,7 +209,64 @@ func sync_carry(held: Dictionary) -> void:
 # --- Working --------------------------------------------------------------------------------------------------------------------------
 
 static func has_work_anim(frames: SpriteFrames, kind: StringName) -> bool:
-	return WORK.has(kind) and frames != null and has_picture(frames, WORK[kind]["anim"])
+	return WORK.has(kind) and frames != null and has_picture(frames, anim_of(frames, kind))
+
+# The animation a work plays in these frames: its own, or (the Smith without art) the hammer's, said once.
+static func anim_of(frames: SpriteFrames, kind: StringName) -> StringName:
+	var anim: StringName = WORK[kind]["anim"]
+	if FALLBACK_ANIM.has(kind) and not has_picture(frames, anim):
+		_warn_once("work_anim_" + String(kind), "CharacterAnimator: no animation '%s' (the art is missing): the %s animation is played instead" % [anim, FALLBACK_ANIM[kind]])
+		return FALLBACK_ANIM[kind]
+	return anim
+
+# Adds the animations whose art files are there but whose frames resource does not have them yet (the Smith's, the quarrying and mining ones, the pickaxe carry): see
+# EXTRA_ART. True when the frames have all that could be added. Nothing is changed in the files.
+static func ensure_extra_art(frames: SpriteFrames) -> bool:
+	var all: bool = true
+	for anim in EXTRA_ART:
+		if not _ensure_sheet(frames, anim, EXTRA_ART[anim][0], bool(EXTRA_ART[anim][1])):
+			all = false
+	return all
+
+# (the old name: the Smith's picture, as it was called before the others were added)
+static func ensure_smith_art(frames: SpriteFrames) -> bool:
+	return ensure_extra_art(frames)
+
+# Adds one animation to a SpriteFrames from a sheet of 32x32 frames (the json beside it gives the frame times, else 100 ms) when it has none: the player's art file is only read.
+static func _ensure_sheet(frames: SpriteFrames, anim: StringName, path: String, loops: bool) -> bool:
+	if frames == null:
+		return false
+	if has_picture(frames, anim):
+		return true
+	if not ResourceLoader.exists(path):
+		return false
+	var sheet: Texture2D = load(path)
+	if sheet == null:
+		return false
+	var durations: Array[float] = []
+	var json_path: String = path.get_basename() + ".json"
+	if FileAccess.file_exists(json_path):
+		var parsed = JSON.parse_string(FileAccess.get_file_as_string(json_path))
+		if parsed is Dictionary and parsed.has("frames"):
+			for key in parsed["frames"]:
+				durations.append(float(parsed["frames"][key].get("duration", 100)) / 1000.0)
+	var count: int = maxi(1, int(sheet.get_width() / 32))
+	# (a carry picture standing still is its first frame; walking runs them all)
+	var standing: bool = String(anim).ends_with("_idle")
+	if standing:
+		count = 1
+	if not frames.has_animation(anim):
+		frames.add_animation(anim)
+	frames.set_animation_speed(anim, 5.0 if standing else 10.0)
+	frames.set_animation_loop(anim, loops)
+	for i in count:
+		var atlas := AtlasTexture.new()
+		atlas.atlas = sheet
+		atlas.region = Rect2(i * 32, 0, 32, 32)
+		# (a frame's time is relative to the animation speed: 100 ms at 10 fps is 1.0)
+		var seconds: float = durations[i] if i < durations.size() else 0.1
+		frames.add_frame(anim, atlas, seconds / 0.1)
+	return true
 
 # The sprite offset a work animation's canvas needs, mirrored with the way he faces.
 func work_shift(kind: StringName, flip: bool) -> Vector2:
@@ -174,7 +286,7 @@ func start_work(kind: StringName, flip: bool) -> bool:
 	if sprite == null or not has_work_anim(sprite.sprite_frames, kind):
 		return false
 	sprite.offset = work_shift(kind, flip)
-	sprite.play(WORK[kind]["anim"])
+	sprite.play(anim_of(sprite.sprite_frames, kind))
 	return true
 
 # One frame of a colonist's work: the animation runs for every action (`interval` seconds long), and this returns true the moment the hit is due.
@@ -182,34 +294,63 @@ func work_cycle(kind: StringName, delta: float, interval: float, held: Dictionar
 	interval = maxf(0.05, interval)
 	var frames: SpriteFrames = sprite.sprite_frames
 	var has_anim: bool = has_work_anim(frames, kind)
+	var mode: StringName = WORK[kind].get("mode", &"stretch") if WORK.has(kind) else &"stretch"
 	if not in_work or kind != work_kind or _t >= interval:
-		_t = 0.0 if (not in_work or kind != work_kind) else maxf(0.0, _t - interval)
+		var fresh: bool = not in_work or kind != work_kind
+		_t = 0.0 if fresh else maxf(0.0, _t - interval)
 		_struck = false
 		work_kind = kind
 		in_work = true
 		if has_anim:
 			sprite.offset = work_shift(kind, sprite.flip_h)
-			# (from the first frame every time, even if the last one has not quite run out)
-			sprite.stop()
-			sprite.play(WORK[kind]["anim"])
-			sprite.set_frame_and_progress(0, 0.0)
+			# (a looping work runs on from one action to the next; the others start from the first frame every time, even if the last one has not quite run out)
+			if mode != &"loop" or fresh or sprite.animation != anim_of(frames, kind) or not sprite.is_playing():
+				sprite.stop()
+				sprite.play(anim_of(frames, kind))
+				sprite.set_frame_and_progress(0, 0.0)
 		else:
 			_warn_once("work:" + String(kind), "CharacterAnimator: no animation for the work '%s' (the player has none yet): standing with what he holds instead" % kind)
 			sprite.offset = base_offset
 			pose(held, false)
 	var strike_at: float = interval
 	if has_anim:
-		var anim: StringName = WORK[kind]["anim"]
+		var anim: StringName = anim_of(frames, kind)
 		var count: int = maxi(1, frames.get_frame_count(anim))
 		var natural: float = float(count) / maxf(0.1, frames.get_animation_speed(anim))
 		# (stretched so that the whole animation takes exactly one action)
-		sprite.speed_scale = natural / interval
-		strike_at = interval * float(WORK[kind]["strike"]) / float(count)
+		if mode == &"loop":
+			sprite.speed_scale = NOMINAL_ACTION_SECONDS / interval
+			strike_at = interval
+		elif mode == &"fit":
+			sprite.speed_scale = natural / interval
+			strike_at = interval
+		else:
+			sprite.speed_scale = natural / interval
+			strike_at = interval * float(WORK[kind]["strike"]) / float(count)
 	_t += delta
 	if not _struck and _t >= strike_at:
 		_struck = true
 		return true
 	return false
+
+# The player's one press of a farm / kitchen work (his hit is instant, no job timer): the animation runs for `seconds` (one action) and, while he keeps
+# pressing, goes on from where it is ("loop") or starts again ("fit"). True if there is one. Whoever calls it ends it with end_work() (see the player).
+func press(kind: StringName, seconds: float, flip: bool) -> bool:
+	if sprite == null or not has_work_anim(sprite.sprite_frames, kind):
+		return false
+	var anim: StringName = anim_of(sprite.sprite_frames, kind)
+	var mode: StringName = WORK[kind].get("mode", &"stretch")
+	var fresh: bool = not in_work or kind != work_kind
+	in_work = true
+	work_kind = kind
+	sprite.offset = work_shift(kind, flip)
+	if mode != &"loop" or fresh or sprite.animation != anim or not sprite.is_playing():
+		sprite.stop()
+		sprite.play(anim)
+		sprite.set_frame_and_progress(0, 0.0)
+	var natural: float = float(maxi(1, sprite.sprite_frames.get_frame_count(anim))) / maxf(0.1, sprite.sprite_frames.get_animation_speed(anim))
+	sprite.speed_scale = (NOMINAL_ACTION_SECONDS if mode == &"loop" else natural) / maxf(0.05, seconds)
+	return true
 
 # The work stopped: back to the normal offset and speed, and the walk / idle picture of what he holds.
 func end_work() -> void:

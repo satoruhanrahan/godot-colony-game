@@ -16,7 +16,7 @@ extends Node
 #  - Where he sleeps (BedFinder, the same rules as a colonist without a house): the nearest free bed, which
 #    he reserves while he walks to it (at his own energy-slowed speed) and lies on, drawn on top of the bed
 #    and sleeping at that bed's recovery rate; with no free bed, outdoors where he stands (idle frame, energy
-#    only drains, slowly; an outdoor daytime nap is cut off after nap_outdoor_max_seconds).
+#    recovers slowly on the ground; an outdoor daytime nap is cut off after nap_outdoor_max_seconds).
 #  - While he walks to a bed or sleeps, takes_over() is true: the worker's own script must do nothing (it
 #    returns at the top of its _process) and start no job (may_start_job()).
 #  - A "z" while asleep, a "!" when awake and below 25 energy, and his bar only while the mouse is over him

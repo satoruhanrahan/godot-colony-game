@@ -21,7 +21,7 @@ class Marker extends Node2D:
 	var left: float = 3.0
 
 	func _ready() -> void:
-		z_index = 4000
+		z_index = DrawLayers.DEBUG
 		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 
 	func _process(delta: float) -> void:

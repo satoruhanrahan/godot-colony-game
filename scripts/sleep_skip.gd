@@ -42,7 +42,12 @@ var _plan_speed: float = 0.0
 # The clock multiplier the black phase asked for last (for tests).
 var last_speed: float = 1.0
 
+# Is the fade or the time skip still going (the black, the hold and the fade back in)?
+func is_active() -> bool:
+	return phase != Phase.NONE
+
 func _ready() -> void:
+	add_to_group("sleep_skip")
 	layer = 85
 	_rect = ColorRect.new()
 	_rect.color = Color(0, 0, 0, 1)

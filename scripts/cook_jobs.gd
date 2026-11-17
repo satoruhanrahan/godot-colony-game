@@ -589,9 +589,10 @@ class CookJob extends WorkJobs.WorkJob:
 
 	# --- the bucket: a scoop from the creek when it is empty
 	func _fill(delta: float) -> bool:
-		var tile: Vector2i = WaterMap.nearest_water(c.position, true)
+		# (FRESH water only: find_fresh_water_near is the one query; the sea is no use for dough)
+		var tile: Vector2i = WaterMap.find_fresh_water_near(c.position)
 		if tile == NO_WATER:
-			return _skip(-1.0, "No water")
+			return _skip(-1.0, "No fresh water")
 		if ai.hands.amount >= 1:
 			phase = "walk"
 			_key = ""
@@ -609,6 +610,7 @@ class CookJob extends WorkJobs.WorkJob:
 		if swing(delta, &"scoop"):
 			ai.tools.touch()
 			ai.hands.amount += 1
+			WaterMap.record_use(tile, "a Cook")
 			AudioManager.play("scoop", c.position)
 		return false
 

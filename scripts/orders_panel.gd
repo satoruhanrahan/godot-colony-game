@@ -16,6 +16,14 @@ const Orders = preload("res://scripts/colonist_orders.gd")
 
 var colonist: Node2D = null
 var is_open: bool = false
+# DOCKED: opened from the colonist list (ColonistList): placed beside the list, not beside him, and it stays open whatever his distance from the player (the orders are
+# for the colonist selected in the list). Not docked: the old floating panel beside him (E on him with no list), closed by walking away.
+var docked: bool = false
+var _list: Node = null
+var _anyone: bool = false
+var _send_home_button: Button = null
+var _confirm_row: HBoxContainer = null
+var _anyone_button: Button = null
 var _root: Control
 var _panel: PanelContainer
 var _scroll: ScrollContainer
@@ -24,6 +32,8 @@ var _status: Label
 var _stance_note: Label
 var _tasks_label: Label
 var _farm_label: Label
+var _dig_label: Label
+var _dig_button: Button = null
 var _cook_label: Label
 var _target_label: Label
 var _paused_label: Label
@@ -42,6 +52,8 @@ func _exit_tree() -> void:
 	if is_instance_valid(_root):
 		_root.queue_free()
 
+var _click_outside: PanelClickOutside = null
+
 func open_for(_who: Node) -> void:
 	if is_open or colonist == null:
 		return
@@ -49,19 +61,63 @@ func open_for(_who: Node) -> void:
 	Ui.sfx("ui_open")
 	_build()
 
+func open_docked(list: Node) -> void:
+	if is_open or colonist == null:
+		return
+	docked = true
+	_list = list
+	_anyone = false
+	is_open = true
+	Ui.sfx("ui_open")
+	_build()
+
+# Does the open panel hold him still (a floating one does: he stands and faces the player; a docked one is for orders from afar and holds nobody).
+func holds_colonist() -> bool:
+	return is_open and not docked
+
+# The panel's rectangle in window pixels (Rect2() when there is none).
+func screen_rect() -> Rect2:
+	if not is_open or not is_instance_valid(_panel):
+		return Rect2()
+	return Rect2(_panel.position, _panel.size)
+
+func screen_rects() -> Array:
+	return [screen_rect()]
+
+func is_floating_open() -> bool:
+	return is_open and not docked
+
+# A click on another colonist while the floating panel is open: his panel opens instead of this one.
+func _switch_to(other: Node) -> void:
+	if other == colonist:
+		return
+	close()
+	if other.orders_panel != null:
+		other.orders_panel.open_for(null)
+
 func close() -> void:
 	if not is_open:
 		return
+	if is_instance_valid(_click_outside):
+		_click_outside.queue_free()
+	_click_outside = null
 	is_open = false
+	docked = false
+	_list = null
 	Ui.sfx("ui_close")
 	if is_instance_valid(_root):
 		_root.queue_free()
 	_root = null
 	_panel = null
+	_send_home_button = null
+	_confirm_row = null
+	_anyone_button = null
 	_scroll = null
 	_status = null
 	_tasks_label = null
 	_farm_label = null
+	_dig_label = null
+	_dig_button = null
 	_cook_label = null
 	_target_label = null
 	_paused_label = null
@@ -73,11 +129,18 @@ func _process(_delta: float) -> void:
 	if not is_open:
 		return
 	var player: Node2D = get_tree().get_first_node_in_group("player")
-	if colonist == null or not is_instance_valid(colonist) or colonist.dead or player == null or player.global_position.distance_to(colonist.global_position) > close_distance_px or colonist.talk_block_reason() != "":
+	if docked:
+		# (from the list: only a dead or gone colonist closes it; the list picks somebody else)
+		if colonist == null or not is_instance_valid(colonist) or colonist.dead or not colonist.is_in_group("colonists"):
+			close()
+			return
+	elif colonist == null or not is_instance_valid(colonist) or colonist.dead or player == null or player.global_position.distance_to(colonist.global_position) > close_distance_px or colonist.talk_block_reason() != "":
 		close()
 		return
 	if is_instance_valid(_status):
-		_status.text = colonist.status_text()
+		var why: String = colonist.talk_block_reason() if docked else ""
+		_status.text = colonist.status_text() + ((" (%s)" % why) if why != "" and why != "He is carrying the toolbox." else "")
+	_refresh_ship_rows()
 	for stance in _buttons:
 		_buttons[stance].set_pressed_no_signal(colonist.orders.stance == stance)
 	if is_instance_valid(_tasks_label):
@@ -90,6 +153,17 @@ func _process(_delta: float) -> void:
 			summary = "No farm zone"
 		_farm_label.text = ("Farm: %s" % summary) if summary != "" else ""
 		_farm_label.visible = summary != ""
+	if is_instance_valid(_dig_label):
+		# the marks in the mine: "12 cells marked" (and how many wait for the way to open)
+		_dig_label.text = dig_summary()
+		_dig_label.visible = _dig_label.text != ""
+	if is_instance_valid(_dig_button):
+		# (a colonist who has the dig order: the button takes it off)
+		var dig_who = colonist.colony.anyone if _anyone and colonist.colony.anyone != null else colonist
+		var dm: Node = get_tree().get_first_node_in_group("designation_mode")
+		var waiting_to_mark: bool = dm != null and dm.armed and dm.colonist == dig_who
+		var has_order: bool = not dig_who.orders.task_of(&"dig").is_empty()
+		_dig_button.text = "Stop digging (cancel the order)" if (has_order or waiting_to_mark) else Orders.TASK_NAMES[&"dig"]
 	if is_instance_valid(_target_label):
 		_target_label.text = "Bread target: %d" % colonist.colony.bread_target
 	if is_instance_valid(_cook_label):
@@ -139,13 +213,9 @@ func _build() -> void:
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	Ui.menu_root.add_child(_root)
-	var catcher := Control.new()
-	catcher.set_anchors_preset(Control.PRESET_FULL_RECT)
-	catcher.mouse_filter = Control.MOUSE_FILTER_STOP
-	catcher.gui_input.connect(func(event: InputEvent) -> void:
-		if event is InputEventMouseButton and event.pressed:
-			close())
-	_root.add_child(catcher)
+	if not docked:
+		# (a click outside the floating panel closes it: the shared helper; the docked one is closed with its colonist list)
+		_click_outside = PanelClickOutside.attach(self, Callable(self, "is_floating_open"), Callable(self, "screen_rects"), Callable(self, "close"), Callable(self, "_switch_to"))
 	_panel = PanelContainer.new()
 	_panel.theme_type_variation = &"DarkPanel"
 	_root.add_child(_panel)
@@ -162,6 +232,8 @@ func _build() -> void:
 	top.add_child(banner)
 	var title := Label.new()
 	title.text = colonist.display_name
+	if colonist.background != &"none":
+		title.text += " (%s)" % SettlerData.background(colonist.background)["label"].trim_prefix("a ")
 	title.theme_type_variation = &"HeadingLabel"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	banner.add_child(title)
@@ -210,14 +282,25 @@ func _build() -> void:
 	# --- Work: tasks
 	_column.add_child(HSeparator.new())
 	_column.add_child(_small_label("Work: tasks (one-off orders, done before the roles)"))
+	_anyone_button = _button("Marks go to: only him", Vector2(260, 30))
+	_anyone_button.name = "AnyoneToggle"
+	_anyone_button.toggle_mode = true
+	_anyone_button.tooltip_text = "Who takes the marks you make: only him, or any free colonist (the shared orders)"
+	_anyone_button.pressed.connect(_toggle_anyone)
+	_column.add_child(_anyone_button)
 	for task_type in Orders.TASK_TYPES:
 		var task_button := _button(Orders.TASK_NAMES[task_type], Vector2(260, 34))
 		task_button.pressed.connect(_start_task.bind(task_type))
 		_column.add_child(task_button)
+		if task_type == &"dig":
+			_dig_button = task_button
+			task_button.tooltip_text = "Sends him to dig the cells marked in the mine (any colonist, no Miner role needed). With none marked you mark them first. Press again to cancel."
 	_tasks_label = _small_label("")
 	_column.add_child(_tasks_label)
 	_farm_label = _small_label("")
 	_column.add_child(_farm_label)
+	_dig_label = _small_label("")
+	_column.add_child(_dig_label)
 	# the Cook: the bread target (- and +, 0 to 20) and the stock summary
 	var target_row := HBoxContainer.new()
 	target_row.add_theme_constant_override("separation", Ui.px(6))
@@ -239,6 +322,29 @@ func _build() -> void:
 	var clear := _button("Clear all orders", Vector2(260, 34))
 	clear.pressed.connect(_clear)
 	_column.add_child(clear)
+	# --- The ship
+	_column.add_child(HSeparator.new())
+	_column.add_child(_small_label("The ship"))
+	_send_home_button = _button("Send home", Vector2(260, 34))
+	_send_home_button.name = "SendHome"
+	_send_home_button.pressed.connect(_send_home_pressed)
+	_column.add_child(_send_home_button)
+	_confirm_row = HBoxContainer.new()
+	_confirm_row.name = "ConfirmRow"
+	_confirm_row.visible = false
+	_confirm_row.add_theme_constant_override("separation", Ui.px(6))
+	_column.add_child(_confirm_row)
+	var confirm_label := _small_label("Send him home for good?")
+	confirm_label.custom_minimum_size.x = float(Ui.px(150))
+	_confirm_row.add_child(confirm_label)
+	var yes := _button("Yes", Vector2(50, 30))
+	yes.name = "ConfirmYes"
+	yes.pressed.connect(_confirm_send_home)
+	_confirm_row.add_child(yes)
+	var no := _button("No", Vector2(50, 30))
+	no.name = "ConfirmNo"
+	no.pressed.connect(func() -> void: _confirm_row.visible = false)
+	_confirm_row.add_child(no)
 	await get_tree().process_frame
 	_place()
 
@@ -289,13 +395,101 @@ func _move_role(role: StringName, step: int) -> void:
 	Ui.sfx("ui_click")
 	_refresh_roles()
 
+# "Dig: 12 cells marked" (and "3 waiting for the way to open"), "" when the mine has no marks (a Miner with none says so).
+func dig_summary() -> String:
+	var room: MineInterior = MineInterior.instance
+	var n: int = room.marks_count() if room != null and is_instance_valid(room) else 0
+	if n == 0:
+		return "Dig: no cells marked" if colonist != null and colonist.orders.has_role(&"miner") else ""
+	var text: String = "Dig: %d cell%s marked" % [n, "" if n == 1 else "s"]
+	var waiting: int = room.waiting_count()
+	if waiting > 0:
+		text += " (%d waiting for the way to open)" % waiting
+	return text
+
 func _start_task(task_type: StringName) -> void:
 	var mode: Node = get_tree().get_first_node_in_group("designation_mode")
 	if mode == null:
+		var hud0: Node = get_tree().get_first_node_in_group("hud")
+		if hud0 != null:
+			hud0.say("Cannot give this order here.")
 		return
-	var who = colonist
+	# (the marks go to him, or to "Anyone": the shared list any free colonist takes from)
+	var who = colonist.colony.anyone if _anyone and colonist.colony.anyone != null else colonist
+	var mine_room: MineInterior = MineInterior.instance
+	var me: Node = get_tree().get_first_node_in_group("player")
+	# (the Dig marks are made in the mine only: pressed elsewhere the mode is ARMED - the banner says to go in and it starts by itself when the player is there)
+	var in_mine: bool = mine_room != null and is_instance_valid(mine_room) and me != null and mine_room.player_inside
+	# (from the list: the list goes too, so the map is clear for the marking)
+	if docked and _list != null:
+		_list.close()
 	close()
+	if task_type == &"dig":
+		_dig_pressed(who, mode, in_mine)
+		return
 	mode.start(who, task_type)
+
+# The Dig button is an ORDER first: with cells marked it sends him to dig them (any colonist, the Miner role or not), with none it starts the marking (armed when I am not in the mine) and
+# the order is given when the marking is finished. Pressed again it takes the order off (or ends the arming). Nothing is refused without a line on the HUD.
+func _dig_pressed(who, mode: Node, in_mine: bool) -> void:
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if mode.armed and mode.colonist == who:
+		mode.disarm()
+		return
+	if not who.orders.task_of(&"dig").is_empty():
+		if mode.active and mode.type == &"dig" and mode.colonist == who:
+			mode.leave()
+		MineJobs.cancel_order(who)
+		return
+	var room: MineInterior = MineInterior.instance
+	if room == null or not is_instance_valid(room) or get_tree().get_first_node_in_group("mine_entrances") == null:
+		if hud != null:
+			hud.say("There is no mine to dig in.")
+		return
+	if room.marks_count() > 0:
+		MineJobs.give_order(who)
+		# (in the mine the marking goes on too, so more cells can be added while he works)
+		if in_mine:
+			mode.start(who, &"dig")
+		return
+	if in_mine:
+		mode.start(who, &"dig")
+	else:
+		mode.arm(who)
+
+func _toggle_anyone() -> void:
+	_anyone = not _anyone
+	Ui.sfx("ui_click")
+	_refresh_ship_rows()
+
+# "Send home": the colonist boards the next ship that docks (or the one that is docked), and it can be cancelled until the ship sails. The friend asks first.
+func _send_home_pressed() -> void:
+	if colonist.leave_ordered:
+		colonist.leave_ordered = false
+		var hud: Node = get_tree().get_first_node_in_group("hud")
+		if hud != null:
+			hud.say("%s stays." % colonist.display_name)
+		Ui.sfx("ui_click")
+	elif colonist.is_friend:
+		_confirm_row.visible = true
+	else:
+		_confirm_send_home()
+
+func _confirm_send_home() -> void:
+	colonist.leave_ordered = true
+	if is_instance_valid(_confirm_row):
+		_confirm_row.visible = false
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if hud != null:
+		hud.say("%s will go home on the next ship." % colonist.display_name)
+	Ui.sfx("ui_click")
+
+func _refresh_ship_rows() -> void:
+	if is_instance_valid(_send_home_button):
+		_send_home_button.text = "Stay (cancel Send home)" if colonist.leave_ordered else "Send home"
+	if is_instance_valid(_anyone_button):
+		_anyone_button.text = "Marks go to: anyone free" if _anyone else "Marks go to: only him"
+		_anyone_button.set_pressed_no_signal(_anyone)
 
 func _clear() -> void:
 	colonist.orders_changed()
@@ -320,6 +514,9 @@ func _place() -> void:
 	_panel.size = size
 	var at: Vector2 = Ui.to_screen(colonist.get_viewport(), colonist.global_position + Vector2(14, -10))
 	var pos: Vector2 = (at + Vector2(float(Ui.px(24)), -size.y * 0.5)).round()
+	if docked and _list != null:
+		var rect: Rect2 = _list.panel_rect()
+		pos = Vector2(rect.end.x + float(Ui.px(8)), rect.position.y)
 	pos.x = clampf(pos.x, 6.0, maxf(6.0, screen.x - size.x - 6.0))
 	pos.y = clampf(pos.y, 6.0, maxf(6.0, screen.y - size.y - 6.0))
 	_panel.position = pos

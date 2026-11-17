@@ -46,7 +46,7 @@ func setup(config: Node, new_target: Node2D) -> void:
 	target = new_target
 
 func _ready() -> void:
-	z_index = 100
+	z_index = DrawLayers.LABELS
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 
 func _alive() -> bool:

@@ -21,7 +21,7 @@ const IN_USE: String = "Someone is using it."
 const NOT_EMPTY: String = "Empty it first."
 # The finished Storage / Sawmill that were placed by hand in the scene have no type of their own.
 const FALLBACK_TYPES: Dictionary = {"storage": "res://assets/storage_type.tres", "sawmill": "res://assets/sawmill_type.tres"}
-const GROUPS: Array[String] = ["buildings", "build_blockers", "pit_saws", "storages", "sawmills", "beds", "crates", "grinding_stones", "campfires", "tables"]
+const GROUPS: Array[String] = ["buildings", "build_blockers", "pit_saws", "storages", "sawmills", "beds", "crates", "grinding_stones", "campfires", "tables", "forges"]
 
 static func kind(node) -> String:
 	if node == null or not is_instance_valid(node) or node.is_queued_for_deletion():
@@ -44,12 +44,14 @@ static func kind(node) -> String:
 		return "campfire"
 	if node.is_in_group("tables"):
 		return "table"
+	if node.is_in_group("forges"):
+		return "forge"
 	return ""
 
 # Everything that can be dismantled right now (whether or not it is blocked).
 static func all(tree: SceneTree) -> Array:
 	var out: Array = []
-	for group in ["buildings", "pit_saws", "storages", "sawmills", "beds", "crates", "grinding_stones", "campfires", "tables"]:
+	for group in ["buildings", "pit_saws", "storages", "sawmills", "beds", "crates", "grinding_stones", "campfires", "tables", "forges"]:
 		for node in tree.get_nodes_in_group(group):
 			if is_dismantlable(node):
 				out.append(node)
@@ -84,7 +86,7 @@ static func build_hits(node) -> int:
 			return node.wooden_build_hits
 		"crate":
 			return node.crate_build_hits
-		"storage", "sawmill", "grinding_stone", "campfire", "table":
+		"storage", "sawmill", "grinding_stone", "campfire", "table", "forge":
 			var t: BuildingType = type_of(node)
 			return t.BUILD_HITS if t != null else 10
 	return 10
@@ -113,7 +115,7 @@ static func materials(node) -> Dictionary:
 		"storage", "sawmill":
 			var t: BuildingType = type_of(node)
 			return {"planks": t.plank_cost if t != null else 0, "blades": 0}
-		"grinding_stone", "campfire", "table":
+		"grinding_stone", "campfire", "table", "forge":
 			# (The planks and the materials of the CURRENT type: the grinding stone is built from 2 flat stones now, so
 			# dismantling one gives 2 flat stones back.)
 			var ct: BuildingType = type_of(node)
@@ -174,6 +176,9 @@ static func block_reason(tree: SceneTree, node, who) -> String:
 				return IN_USE
 		"campfire":
 			if node.claimed_by != null and node.claimed_by != who and is_instance_valid(node.claimed_by):
+				return IN_USE
+		"forge":
+			if node.is_busy() or node.is_open or not node.ready_tools.is_empty() or (node.claimed_by != null and node.claimed_by != who and is_instance_valid(node.claimed_by)):
 				return IN_USE
 		"crate":
 			if not node.is_empty():

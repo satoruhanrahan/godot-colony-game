@@ -10,6 +10,8 @@ extends Sprite2D
 @export var seeds: int = 0
 # Only for the bucket: how many scoops of water are in it.
 @export var scoops: int = 0
+# Only for the tools that wear (tool_wear.gd): how much is left of it, -1 = new (at its maximum).
+@export var durability: int = -1
 
 # The number this item carries (seeds in a seed bag, scoops in a bucket).
 func amount() -> int:

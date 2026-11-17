@@ -86,7 +86,7 @@ func _ready() -> void:
 	# blueprint stands solid on it.)
 	var indoor_flat: bool = building_type != null and building_type.flat_decal
 	if indoor_flat:
-		z_index = -1
+		z_index = DrawLayers.GROUND_DECOR
 	# Collision covers only the lower base, so characters can walk behind the top.
 	var base := RectangleShape2D.new()
 	base.size = Vector2(footprint.x * CELL - 5, 8)
@@ -152,10 +152,17 @@ func material_missing(kind: StringName) -> int:
 func needs_material(kind: StringName) -> bool:
 	return state != State.BUILT and build_progress == 0 and material_missing(kind) > 0
 
-func add_material(kind: StringName) -> bool:
+func add_material(kind: StringName, _dur: int = -1) -> bool:
 	if not needs_material(kind):
 		return false
+	if kind == &"large_stone":
+		LargeStone.used_total += 1
 	materials_ready[String(kind)] = int(materials_ready.get(String(kind), 0)) + 1
+	if kind == &"clay":
+		ItemLedger.note_used(&"clay", 1)
+	# (a type that is finished by its last delivery, the Torch, needs no hammer)
+	if building_type != null and building_type.instant and is_supplied() and state != State.BUILT:
+		call_deferred("finish_building")
 	return true
 
 func materials_complete() -> bool:
@@ -220,6 +227,8 @@ func take_back_one() -> StringName:
 	for kind in materials_ready:
 		if int(materials_ready[kind]) > 0:
 			materials_ready[kind] = int(materials_ready[kind]) - 1
+			if StringName(kind) == &"clay":
+				ItemLedger.note_made(&"clay", 1)
 			return StringName(kind)
 	return &""
 

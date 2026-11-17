@@ -94,16 +94,22 @@ class WorkJob extends JobBoardScript.Job:
 	# True when a strike is due (he stands working; the time between strikes is the player's own, scaled).
 	func swing(delta: float, kind: StringName) -> bool:
 		ai.working = true
+		# a tool at 0 % cannot be used for its action ("The axe is worn out": said once, and it goes back to the box)
+		if not ai.tools.can_use(kind):
+			return false
 		# the player's work animation runs for the whole action (stretched to its time) and the hit comes at its strike frame
 		if not c.animator.work_cycle(kind, delta, interval(kind), c.carry_state()):
 			return false
 		ai.strikes += 1
 		if WorkActions.tool_of(kind) != &"":
 			ai.tools.touch()
+		# ONE ACTION TICK of wear for the tool in his hands (tool_wear.gd: the axe on a chop, the hoe on a till, the bucket on a scoop ...)
+		ai.tools.wear(kind)
 		return true
 
 	func interval(kind: StringName) -> float:
-		return WorkActions.seconds(kind, player()) / maxf(0.1, c.rest.efficiency() * c.colony.friend_work_efficiency)
+		# (a settler whose background is this role works 1.15 times as fast: Colonist.role_multiplier)
+		return WorkActions.seconds(kind, player()) / maxf(0.1, c.rest.efficiency() * c.colony.friend_work_efficiency * c.role_multiplier(role))
 
 	# The tool this kind of work needs (ToolConfig.job_tools) fetched and in his hands: 1 = he holds it, 0 = on his way for it, -1 = it cannot be
 	# had (said), -2 = another tool is in his hands and goes back first (the job ends quietly and is picked again).
@@ -111,7 +117,10 @@ class WorkJob extends JobBoardScript.Job:
 		return ai.tools.ensure(self, WorkActions.tool_of(kind), delta)
 
 	# The job ends as a failure on this target (the reason has been said).
+	# (the target is left alone for SKIP_SECONDS: with no usable tool for it - every one worn - the pick must not start the same job again and again)
 	func abort(_node = null) -> bool:
+		if _node != null and is_instance_valid(_node):
+			ai.skip(_node, SKIP_SECONDS)
 		failed = true
 		return true
 
@@ -629,6 +638,11 @@ class BuildJob extends WorkJob:
 	var _plank_reserved: bool = false
 	var _hammer_claimed: bool = false
 	var _need_kind: StringName = &""
+	# A large stone he is fetching (claimed) / dragging to the blueprint; a saw blade reserved in a toolbox.
+	var _stone: Node2D = null
+	var _stone_pick: Vector2 = Vector2.INF
+	var _stone_attached: bool = false
+	var _box_reserved: Node2D = null
 	var _spot: Vector2 = Vector2.INF
 	var _arrived: bool = false
 	# A blueprint in a room (a bed, a crate, a table planned inside a House or a Storage): the room, and the place on its floor beside the
@@ -715,6 +729,8 @@ class BuildJob extends WorkJob:
 				return "Fetching %s for %s%s%s" % [String(_need_kind).replace("_", " "), name_text, where, suffix()]
 			"deliver":
 				return "Bringing %s to %s%s%s" % [String(_need_kind).replace("_", " ") if _need_kind != &"" else "a plank", name_text, where, suffix()]
+			"stone_take", "stone_deliver":
+				return "Hauling a large stone%s" % suffix()
 		return "Building %s%s%s" % [name_text, where, suffix()]
 
 	func suffix() -> String:
@@ -737,6 +753,10 @@ class BuildJob extends WorkJob:
 				return _deliver(delta)
 			"hammer":
 				return _hammer(delta)
+			"stone_take":
+				return _stone_take(delta)
+			"stone_deliver":
+				return _stone_deliver(delta)
 		return true
 
 	# The digging of a blueprint that is dug (the pit saw): the shovel, at the digging spot, until the hole is done; then the shovel goes back.
@@ -802,7 +822,28 @@ class BuildJob extends WorkJob:
 			return false
 		for kind in bp.materials_cost:
 			if bp.material_missing(StringName(kind)) > 0:
+				# a LARGE STONE is dragged on a rope (one thing at a time): the nearest loose one
+				if StringName(kind) == &"large_stone":
+					var stone: Node2D = Logistics.nearest_stone(tree, c.position)
+					if stone == null:
+						return give_up("materials", "No large stone.", bp)
+					stone.set_meta(&"claimed_by", c)
+					_stone = stone
+					_stone_pick = Vector2.INF
+					phase = "stone_take"
+					new_target()
+					return false
 				var it: Node2D = Logistics.material_source(tree, StringName(kind), c.position)
+				# (a saw blade may lie in a toolbox, put there by the Forge or by a person: it is fetched from there like a tool)
+				if it == null and StringName(kind) == &"saw_blade":
+					for box in tree.get_nodes_in_group("toolboxes"):
+						if not box.is_carried() and box.tool_free(&"saw_blade") and box.reserve_tool(&"saw_blade", c):
+							_box_reserved = box
+							_need_kind = &"saw_blade"
+							src = {"kind": "box", "node": box}
+							phase = "fetch"
+							new_target()
+							return false
 				if it == null:
 					return give_up("materials", "Out of materials for the blueprint.", bp)
 				it.set_meta(&"claimed_by", c)
@@ -825,7 +866,9 @@ class BuildJob extends WorkJob:
 		if ai.free_hands(self, delta) != 1:
 			return false
 		var stop: Vector2 = node.global_position
-		if src["kind"] == "storage":
+		if src["kind"] == "box":
+			stop = node.interact_point()
+		elif src["kind"] == "storage":
 			stop = node.global_position + Logistics.STORAGE_STOP_OFFSET
 		elif src["kind"] == "sawmill":
 			stop = node.global_position + Logistics.SAWMILL_STOP_OFFSET
@@ -841,6 +884,15 @@ class BuildJob extends WorkJob:
 					if node.planks_ready > 0:
 						node.planks_ready -= 1
 						got = true
+				"box":
+					got = node.take_reserved(&"saw_blade", c)
+					_box_reserved = null
+					if got:
+						ai.set_carry(_need_kind, 1)
+						ai.hands.durability = node.last_durability
+						phase = "deliver"
+						new_target()
+						return false
 				"item":
 					node.remove_from_group("ground_items")
 					node.remove_from_group("saw_blades")
@@ -859,7 +911,51 @@ class BuildJob extends WorkJob:
 			return give_up_unreachable(node, "materials")
 		return false
 
+	# --- A large stone: walk to it, tie the rope on (the hands must be free), drag it to the blueprint's front and use it up.
+	func _stone_take(delta: float) -> bool:
+		if _stone == null or not is_instance_valid(_stone) or _stone.is_queued_for_deletion():
+			_stone = null
+			phase = "decide"
+			return false
+		if ai.free_hands(self, delta) != 1:
+			return false
+		if _stone_pick == Vector2.INF:
+			_stone_pick = ai.dragger.pickup_point(_stone)
+			new_target()
+		if walk(_stone_pick, delta):
+			ai.dragger.attach(_stone)
+			ai.drag_tree = null
+			_stone_attached = true
+			c.flip_h = ai.dragger.pickup_away < 0.0
+			phase = "stone_deliver"
+			new_target()
+		elif unreachable:
+			return give_up_unreachable(_stone, "large stone")
+		return false
+
+	func _stone_deliver(delta: float) -> bool:
+		if not ai.dragger.is_dragging():
+			_stone_attached = false
+			phase = "decide"
+			return false
+		if walk(_hand_over_spot(), delta):
+			if bp.add_material(&"large_stone"):
+				ai.dragger.release()
+				AudioManager.play("stone_place", c.position)
+			else:
+				ai.dragger.drop()
+				_stone.set_meta(&"claimed_by", null)
+			_stone_attached = false
+			_stone = null
+			phase = "decide"
+		elif unreachable:
+			return give_up_unreachable(bp, "blueprint")
+		return false
+
 	func _drop_reservation() -> void:
+		if _box_reserved != null and is_instance_valid(_box_reserved):
+			_box_reserved.release_tool(&"saw_blade", c)
+		_box_reserved = null
 		if _plank_reserved and bp != null and is_instance_valid(bp):
 			bp.planks_reserved = maxi(0, bp.planks_reserved - 1)
 		_plank_reserved = false
@@ -895,7 +991,7 @@ class BuildJob extends WorkJob:
 				ok = bp.deliver_plank()
 				AudioManager.play("plank_drop", c.position)
 			else:
-				ok = bp.add_material(kind)
+				ok = bp.add_material(kind, ai.hands.durability) if kind == &"saw_blade" else bp.add_material(kind)
 				if ok:
 					AudioManager.play("pickup", c.position)
 			if ok:
@@ -950,6 +1046,12 @@ class BuildJob extends WorkJob:
 
 	func release() -> void:
 		_drop_reservation()
+		if _stone_attached and ai.dragger.is_dragging():
+			ai.dragger.drop()
+		_stone_attached = false
+		if _stone != null and is_instance_valid(_stone):
+			_stone.set_meta(&"claimed_by", null)
+		_stone = null
 		if _hammer_claimed and bp != null and is_instance_valid(bp):
 			bp.release_claim(c)
 		_hammer_claimed = false
@@ -1004,6 +1106,11 @@ class CarryJob extends WorkJob:
 				ij.claimed_by = colonist
 				inner = ij
 				return true
+		# a thing from the mine with no crate to take it: the yard
+		var yard_job = load("res://scripts/mine_jobs.gd").carried_job(colonist, task, role)
+		if yard_job != null:
+			inner = yard_job
+			return true
 		# nowhere to put it: set it down here (when he is on his way to bed: beside his house)
 		if ai.sleepy:
 			ai.set_down_near_house()
@@ -1020,6 +1127,332 @@ class CarryJob extends WorkJob:
 	func release() -> void:
 		if inner != null:
 			inner.release()
+		super.release()
+
+# --- Haul a large stone to the Storage's yard (the Hauler) -------------------------------------------------------------------------
+
+class StoneYardJob extends WorkJob:
+	var stone: Node2D = null
+	var _pick: Vector2 = Vector2.INF
+	var _dest: Dictionary = {}
+	var _attached: bool = false
+
+	func init_stone(s: Node2D) -> StoneYardJob:
+		stone = s
+		target = s
+		return self
+
+	func claim(colonist) -> bool:
+		if stone == null or not is_instance_valid(stone) or stone.is_claimed():
+			return false
+		# (a stone already in the yard is only fetched for a blueprint that needs it)
+		_dest = Logistics.stone_destination(c.get_tree(), c.position, ai)
+		if _dest.has("here") or (stone.in_yard and not _dest.has("bp")):
+			return false
+		stone.set_meta(&"claimed_by", colonist)
+		claimed_by = colonist
+		phase = "take"
+		new_target()
+		return true
+
+	func describe() -> String:
+		return "Hauling a large stone"
+
+	func execute(_colonist, delta: float) -> bool:
+		if stone == null or not is_instance_valid(stone) or stone.is_queued_for_deletion():
+			return true
+		match phase:
+			"take":
+				if ai.free_hands(self, delta) != 1:
+					return false
+				if _pick == Vector2.INF:
+					_pick = ai.dragger.pickup_point(stone)
+					new_target()
+				if walk(_pick, delta):
+					ai.dragger.attach(stone)
+					ai.drag_tree = null
+					_attached = true
+					c.flip_h = ai.dragger.pickup_away < 0.0
+					phase = "deliver"
+					new_target()
+				elif unreachable:
+					return give_up_unreachable(stone, "large stone")
+			"deliver":
+				# the destination is looked at again on the way: a blueprint that got its stones meanwhile sends it to the yard
+				if _dest.has("bp") and (not is_instance_valid(_dest["bp"]) or _dest["bp"].material_missing(&"large_stone") <= 0):
+					_dest = Logistics.stone_destination(c.get_tree(), c.position, ai)
+					new_target()
+				if _dest.has("here"):
+					ai.dragger.drop()
+					stone.set_meta(&"claimed_by", null)
+					_attached = false
+					return true
+				if walk(_dest["spot"], delta):
+					if _dest.has("bp") and _dest["bp"].add_material(&"large_stone"):
+						ai.dragger.release()
+						AudioManager.play("stone_place", c.position)
+					else:
+						var put: Node2D = ai.dragger.drop()
+						if _dest.has("yard"):
+							put.position = _dest["yard"]
+							put.rotation = 0.0
+							put.in_yard = true
+						put.set_meta(&"claimed_by", null)
+					_attached = false
+					return true
+				elif unreachable:
+					return give_up_unreachable(stone, "place for the stone")
+		return false
+
+	func release() -> void:
+		if _attached and ai.dragger.is_dragging():
+			ai.dragger.drop()
+		_attached = false
+		if stone != null and is_instance_valid(stone):
+			stone.set_meta(&"claimed_by", null)
+		super.release()
+
+# --- Quarry a boulder, then haul the stone (the Quarryman task) --------------------------------------------------------------------------
+# NOT a role: a task any colonist can be given (the Orders panel's "Quarry these boulders", marked for him or for Anyone) and one the Builder takes up by himself when a blueprint
+# needs large stones and there are none (BuilderQuarry). Phases: "quarry" (the PICKAXE from the toolbox, walk to the boulder, swing: one swing is one action tick of wear for the
+# pickaxe, boulder.strikes_per_charge() swings are one charge) -> the charge gives a large stone (claimed for him at once) -> "stone_take" (the pickaxe goes BACK to the toolbox first:
+# one held thing at a time, then the rope goes on the stone) -> "stone_deliver" (a blueprint that needs a large stone, else the Storage's yard, else it is put down where he stands).
+# The next job fetches the pickaxe again for the next charge.
+
+class QuarryJob extends WorkJob:
+	var boulder: Node2D = null
+	var _stone: Node2D = null
+	var _stone_pick: Vector2 = Vector2.INF
+	var _stand: Vector2 = Vector2.INF
+	var _arrived: bool = false
+	var _claimed: bool = false
+	var _attached: bool = false
+	var _dest: Dictionary = {}
+
+	func init_boulder(b: Node2D) -> QuarryJob:
+		boulder = b
+		target = b
+		return self
+
+	func claim(colonist) -> bool:
+		if boulder == null or not is_instance_valid(boulder) or boulder.is_queued_for_deletion() or boulder.charges <= 0:
+			return false
+		if not boulder.try_claim(colonist):
+			return false
+		_claimed = true
+		claimed_by = colonist
+		phase = "quarry"
+		new_target()
+		return true
+
+	func primary_tool() -> StringName:
+		return WorkActions.tool_of(&"quarry") if phase == "quarry" else &""
+
+	func describe() -> String:
+		match phase:
+			"stone_take", "stone_deliver":
+				return HeavyItem.hauling_text(&"large_stone") + suffix()
+		return "Quarrying a boulder" + suffix()
+
+	func suffix() -> String:
+		if task.get("type", &"") == &"quarry":
+			return " (%d marked left)" % task["boulders"].size()
+		return ""
+
+	func execute(_colonist, delta: float) -> bool:
+		match phase:
+			"quarry":
+				return _quarry(delta)
+			"stone_take":
+				return _take(delta)
+			"stone_deliver":
+				return _deliver(delta)
+		return true
+
+	func _quarry(delta: float) -> bool:
+		if boulder == null or not is_instance_valid(boulder) or boulder.is_queued_for_deletion() or boulder.charges <= 0:
+			return true
+		var tk: int = ensure_tool(&"quarry", delta)
+		if tk == 0:
+			return false
+		if tk == -2:
+			return true
+		if tk < 0:
+			return abort(boulder)
+		if _stand == Vector2.INF:
+			_stand = (boulder.global_position + Vector2(0, 12)).round()
+			new_target()
+			_arrived = false
+		if not _arrived:
+			if walk(_stand, delta):
+				_arrived = true
+				face(boulder.global_position)
+				_timer = interval(&"quarry")
+			elif unreachable:
+				return give_up_unreachable(boulder, "boulder")
+			return false
+		face(boulder.global_position)
+		if swing(delta, &"quarry"):
+			# (the blow's spark and sound; the progress is kept on the boulder, so a pickaxe that has to go for repair loses nothing)
+			boulder.colonist_swings += 1
+			boulder.strike_effects()
+			if boulder.colonist_swings >= boulder.strikes_per_charge():
+				boulder.colonist_swings = 0
+				ai.tools.wear_charge()
+				_stone = boulder.complete_charge(c)
+				boulder.release_claim(c)
+				_claimed = false
+				if task.get("type", &"") == &"quarry":
+					task["done"] = int(task.get("done", 0)) + 1
+				if _stone == null:
+					return true
+				phase = "stone_take"
+				_stone_pick = Vector2.INF
+				new_target()
+		return false
+
+	func _take(delta: float) -> bool:
+		if _stone == null or not is_instance_valid(_stone) or _stone.is_queued_for_deletion():
+			_stone = null
+			return true
+		# the pickaxe goes back into the toolbox before the rope goes on (one thing at a time)
+		var free: int = ai.free_hands(self, delta)
+		if free == 0:
+			return false
+		if free < 0:
+			_stone.set_meta(&"claimed_by", null)
+			_stone = null
+			return true
+		if _stone_pick == Vector2.INF:
+			_stone_pick = ai.dragger.pickup_point(_stone)
+			new_target()
+		if walk(_stone_pick, delta):
+			ai.dragger.attach(_stone)
+			ai.drag_tree = null
+			_attached = true
+			c.flip_h = ai.dragger.pickup_away < 0.0
+			phase = "stone_deliver"
+			_dest = {}
+			new_target()
+		elif unreachable:
+			return give_up_unreachable(_stone, "large stone")
+		return false
+
+	# Where the stone goes: a blueprint outdoors that needs one, else the Storage's yard, else here.
+	func _choose_dest() -> Dictionary:
+		return Logistics.stone_destination(c.get_tree(), c.position, ai)
+
+	func _deliver(delta: float) -> bool:
+		if not ai.dragger.is_dragging():
+			_attached = false
+			return true
+		if _dest.is_empty():
+			_dest = _choose_dest()
+			new_target()
+		if _dest.has("bp") and (not is_instance_valid(_dest["bp"]) or _dest["bp"].material_missing(&"large_stone") <= 0):
+			_dest = {}
+			return false
+		if walk(_dest["spot"], delta):
+			var put: Node2D = null
+			if _dest.has("bp"):
+				if _dest["bp"].add_material(&"large_stone"):
+					ai.dragger.release()
+					AudioManager.play("stone_place", c.position)
+				else:
+					put = ai.dragger.drop()
+			elif _dest.has("yard"):
+				put = ai.dragger.drop()
+				put.position = _dest["yard"]
+				put.rotation = 0.0
+				put.in_yard = true
+			else:
+				put = ai.dragger.drop()
+			if put != null and is_instance_valid(put):
+				put.set_meta(&"claimed_by", null)
+			_attached = false
+			_stone = null
+			return true
+		elif unreachable:
+			return give_up("unreachable_stone_dest", "Cannot reach the place for the stone.")
+		return false
+
+	func release() -> void:
+		if _attached and ai.dragger.is_dragging():
+			ai.dragger.drop()
+		_attached = false
+		if _stone != null and is_instance_valid(_stone):
+			_stone.set_meta(&"claimed_by", null)
+		_stone = null
+		if boulder != null and is_instance_valid(boulder):
+			boulder.release_claim(c)
+			# a boulder with no charge left is done with: its mark goes
+			if boulder.charges <= 0 and task.get("type", &"") == &"quarry":
+				load("res://scripts/designation_mode.gd").clear_for(c.get_tree(), boulder)
+				task["boulders"].erase(boulder)
+		_claimed = false
+		super.release()
+
+# --- Fetch a loose tool (the Hauler; the toolbox is the tool's place) -------------------------------------------------------------------------------
+# A tool lying about (the player set it down, a job dropped it) is walked to and picked up with the colonist's hands free; the order AI then sees a tool in his hands that no job of his
+# needs and the ordinary ReturnToolJob puts it in a toolbox, durability and all.
+
+class StrayToolJob extends WorkJob:
+	var tool_node: Node2D = null
+	var _kind: StringName = &""
+
+	func init_tool(n: Node2D) -> StrayToolJob:
+		tool_node = n
+		target = n
+		_kind = Logistics.tool_kind_of(n)
+		return self
+
+	func claim(colonist) -> bool:
+		if tool_node == null or not is_instance_valid(tool_node) or tool_node.is_queued_for_deletion() or _kind == &"":
+			return false
+		var who = (tool_node.get_meta(&"tool_reserved_by") if tool_node.has_meta(&"tool_reserved_by") else null)
+		if who != null and is_instance_valid(who) and who != colonist:
+			return false
+		if Logistics.toolbox_for(c.get_tree(), _kind, c.position) == null:
+			return false
+		tool_node.set_meta(&"tool_reserved_by", colonist)
+		claimed_by = colonist
+		phase = "take"
+		new_target()
+		return true
+
+	func describe() -> String:
+		return "Fetching the %s" % String(_kind).replace("_", " ")
+
+	func execute(_colonist, delta: float) -> bool:
+		if tool_node == null or not is_instance_valid(tool_node) or tool_node.is_queued_for_deletion():
+			return true
+		var free: int = ai.free_hands(self, delta)
+		if free == 0:
+			return false
+		if free < 0:
+			return abort(tool_node)
+		if walk(tool_node.global_position.round(), delta):
+			var dur: int = int(tool_node.durability) if "durability" in tool_node else -1
+			var amount: int = tool_node.amount() if tool_node.has_method("amount") else 1
+			tool_node.remove_from_group("hammers")
+			tool_node.remove_from_group("shovels")
+			tool_node.remove_from_group("axes")
+			tool_node.remove_from_group("ground_items")
+			tool_node.queue_free()
+			AudioManager.play("pickup", c.position)
+			ai.hands.pick_up(_kind, 1, true, dur)
+			ai.hands.amount = amount
+			ai.tools.source_box = null
+			ai.tools.touch()
+			tool_node = null
+			return true
+		elif unreachable:
+			return give_up_unreachable(tool_node, "tool")
+		return false
+
+	func release() -> void:
+		if tool_node != null and is_instance_valid(tool_node) and (tool_node.get_meta(&"tool_reserved_by") if tool_node.has_meta(&"tool_reserved_by") else null) == c:
+			tool_node.set_meta(&"tool_reserved_by", null)
 		super.release()
 
 # --- Put the tool back ----------------------------------------------------------------------------------------------------------
@@ -1058,6 +1491,12 @@ static func pick(colonist) -> JobBoardScript.Job:
 		var job: JobBoardScript.Job = _task_job(colonist, task)
 		if job != null:
 			return job
+	# the shared designations ("Anyone"): a free colonist takes one when he has none of his own to do
+	if colonist.colony != null and colonist.colony.anyone != null and orders.stance == colonist.Orders.Stance.FREE:
+		for task in colonist.colony.anyone.orders.tasks.duplicate():
+			var shared: JobBoardScript.Job = _task_job(colonist, task)
+			if shared != null:
+				return shared
 	for role in orders.roles:
 		var rj: JobBoardScript.Job = _role_job(colonist, role)
 		if rj != null:
@@ -1074,6 +1513,8 @@ static func _live(list: Array, ai: Node) -> Array:
 # Is a task's list finished (the colonist reports and the task goes)?
 static func _finish_task(colonist, task: Dictionary, text: String) -> void:
 	colonist.orders.tasks.erase(task)
+	if colonist.colony != null and colonist.colony.anyone != null:
+		colonist.colony.anyone.orders.tasks.erase(task)
 	colonist.order_ai.report(text)
 
 static func _task_job(colonist, task: Dictionary) -> JobBoardScript.Job:
@@ -1128,6 +1569,25 @@ static func _task_job(colonist, task: Dictionary) -> JobBoardScript.Job:
 				return hj2
 			if _zone_has_work(tree, zone) == false:
 				_finish_task(colonist, task, "Done hauling.")
+		&"quarry":
+			# boulders that are gone (rubble now) leave the list
+			task["boulders"] = task["boulders"].filter(func(b) -> bool: return is_instance_valid(b) and not b.is_queued_for_deletion() and b.charges > 0)
+			if task["boulders"].is_empty():
+				_finish_task(colonist, task, "Done quarrying.")
+				return null
+			var quarry_order: Array = _live(task["boulders"], ai)
+			quarry_order.sort_custom(func(a: Node2D, b: Node2D) -> bool: return colonist.position.distance_squared_to(a.position) < colonist.position.distance_squared_to(b.position))
+			if not quarry_order.is_empty() and not ai.tools.can_start(WorkActions.tool_of(&"quarry")):
+				return null
+			for bq in quarry_order:
+				var qj: QuarryJob = QuarryJob.new()
+				qj.setup(colonist, task, &"")
+				qj.init_boulder(bq)
+				if qj.claim(colonist):
+					return qj
+		&"dig":
+			# the dig order: the same dig job as the Miner role's, for the cells marked in the mine, until none is left (mine_jobs.gd, task_job)
+			return load("res://scripts/mine_jobs.gd").task_job(colonist, task)
 		&"build":
 			task["blueprints"] = task["blueprints"].filter(func(b) -> bool: return is_instance_valid(b) and not b.is_finished())
 			if task["blueprints"].is_empty():
@@ -1143,6 +1603,36 @@ static func _task_job(colonist, task: Dictionary) -> JobBoardScript.Job:
 				bj.init_blueprint(b)
 				if bj.claim(colonist):
 					return bj
+	return null
+
+# The Builder's quarry: when the blueprints outdoors still miss more large stones than there are in the world, he quarries the nearest boulder with a charge left.
+static func _builder_quarry(colonist, bps: Array) -> JobBoardScript.Job:
+	var ai: Node = colonist.order_ai
+	var tree: SceneTree = colonist.get_tree()
+	var missing: int = 0
+	for b in bps:
+		if Logistics.room_of(tree, b.global_position) == null:
+			missing += b.material_missing(&"large_stone")
+	if missing <= 0:
+		return null
+	var stones: int = 0
+	for s in tree.get_nodes_in_group("large_stones"):
+		if not s.is_queued_for_deletion():
+			stones += 1
+	if stones >= missing:
+		return null
+	var boulders: Array = _live(tree.get_nodes_in_group("boulders").filter(func(b) -> bool: return b.charges > 0 and (b.claimed_by == null or not is_instance_valid(b.claimed_by))), ai)
+	if boulders.is_empty():
+		return null
+	boulders.sort_custom(func(a: Node2D, b: Node2D) -> bool: return Logistics.travel_cost(tree, colonist.position, a.global_position) < Logistics.travel_cost(tree, colonist.position, b.global_position))
+	if not ai.tools.can_start(WorkActions.tool_of(&"quarry")):
+		return null
+	for bq in boulders:
+		var qj: QuarryJob = QuarryJob.new()
+		qj.setup(colonist, {}, &"builder")
+		qj.init_boulder(bq)
+		if qj.claim(colonist):
+			return qj
 	return null
 
 static func _storage_has_logs(tree: SceneTree) -> bool:
@@ -1187,6 +1677,25 @@ static func _haul_job(colonist, task: Dictionary, role: StringName, zone: Rect2 
 	for i in Logistics.crate_items(tree):
 		if not ai.is_skipped(i) and (i.get_meta(&"claimed_by") if i.has_meta(&"claimed_by") else null) == null and (not zoned or zone.has_point(i.global_position)):
 			candidates.append({"node": i, "kind": "item", "pos": i.global_position})
+	# the ore and the stone lying in the mine (nobody digs them out for himself: the Hauler brings them out one at a time)
+	for mi in load("res://scripts/mine_jobs.gd").hauler_items(colonist):
+		if not zoned:
+			candidates.append({"node": mi, "kind": "mine_item", "pos": mi.global_position})
+	# large stones: those outside the Storage's yard go there (a Storage must be there), and any one goes to a blueprint that needs one
+	var stone_wanted: bool = false
+	for bp_node in Logistics.blueprints(tree):
+		if bp_node.material_missing(&"large_stone") > 0 and Logistics.room_of(tree, bp_node.global_position) == null:
+			stone_wanted = true
+	for st in tree.get_nodes_in_group("large_stones"):
+		if st.is_queued_for_deletion() or st.is_claimed() or ai.is_skipped(st) or (zoned and not zone.has_point(st.global_position)):
+			continue
+		if (not st.in_yard and not tree.get_nodes_in_group("storages").is_empty()) or stone_wanted:
+			candidates.append({"node": st, "kind": "stone", "pos": st.global_position})
+	# a tool lying about is only fetched back to the toolbox when there is nothing else to carry
+	if candidates.is_empty():
+		for tn in Logistics.stray_tools(tree, colonist.position):
+			if not ai.is_skipped(tn) and (not zoned or zone.has_point(tn.global_position)):
+				candidates.append({"node": tn, "kind": "tool", "pos": tn.global_position})
 	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Logistics.travel_cost(tree, colonist.position, a["pos"]) < Logistics.travel_cost(tree, colonist.position, b["pos"]))
 	for cand in candidates:
 		var job: WorkJob = null
@@ -1206,6 +1715,21 @@ static func _haul_job(colonist, task: Dictionary, role: StringName, zone: Rect2 
 				ij.setup(colonist, task, role)
 				ij.init_item(cand["node"])
 				job = ij
+			"stone":
+				var sj: StoneYardJob = StoneYardJob.new()
+				sj.setup(colonist, task, role)
+				sj.init_stone(cand["node"])
+				job = sj
+			"mine_item":
+				var mj = load("res://scripts/mine_jobs.gd").MineHaulJob.new()
+				mj.setup(colonist, task, role)
+				mj.init_item(cand["node"])
+				job = mj
+			"tool":
+				var tj: StrayToolJob = StrayToolJob.new()
+				tj.setup(colonist, task, role)
+				tj.init_tool(cand["node"])
+				job = tj
 		if cand["kind"] == "log" and Logistics.log_destination(tree, colonist.position, true).is_empty():
 			ai.fail("nowhere", "Nowhere to store it.")
 			ai.skip(cand["node"], SKIP_SECONDS)
@@ -1254,9 +1778,17 @@ static func _role_job(colonist, role: StringName) -> JobBoardScript.Job:
 			return load("res://scripts/farm_jobs.gd").pick(colonist)
 		&"cook":
 			return load("res://scripts/cook_jobs.gd").pick(colonist)
+		&"smith":
+			return load("res://scripts/smith_jobs.gd").pick(colonist)
+		&"miner":
+			return load("res://scripts/mine_jobs.gd").pick(colonist)
 		&"builder":
 			var bps: Array = _live(Logistics.blueprints(tree), ai)
 			bps.sort_custom(func(a: Node2D, b: Node2D) -> bool: return Logistics.travel_cost(tree, colonist.position, a.global_position) < Logistics.travel_cost(tree, colonist.position, b.global_position))
+			# a blueprint needs large stones and there are none (or too few): the Builder quarries one first (the Quarryman task, not a role of its own)
+			var quarrying: JobBoardScript.Job = _builder_quarry(colonist, bps)
+			if quarrying != null:
+				return quarrying
 			if not bps.is_empty() and not ai.tools.can_start(WorkActions.tool_of(&"build")):
 				return null
 			for b in bps:
@@ -1274,6 +1806,8 @@ static func task_left(task: Dictionary) -> int:
 			return task["trees"].size()
 		&"build":
 			return task["blueprints"].size()
+		&"quarry":
+			return task["boulders"].size()
 	return 0
 
 # --- Why not: for the job log (colonist_order_ai.debug_job_log) ----------------------------------------------------------------------
@@ -1304,6 +1838,12 @@ static func explain(colonist) -> Array:
 			&"build":
 				out.append("task build: %d blueprints, %d not skipped" % [task["blueprints"].size(), _live(task["blueprints"], ai).size()])
 				kinds_needed.append(&"build")
+			&"quarry":
+				out.append("task quarry: %d boulders marked, %d not skipped" % [task["boulders"].size(), _live(task["boulders"], ai).size()])
+				kinds_needed.append(&"quarry")
+			&"dig":
+				var mroom: MineInterior = MineInterior.instance
+				out.append(("task dig: %d cells marked, %d open, %d waiting" % [mroom.marks_count(), mroom.open_count(), mroom.waiting_count()]) if mroom != null and is_instance_valid(mroom) else "task dig: no mine")
 	for role in colonist.orders.roles:
 		match role:
 			&"lumberjack":
@@ -1320,6 +1860,10 @@ static func explain(colonist) -> Array:
 			&"farmer":
 				var fm: Node2D = load("res://scripts/plot_manager.gd").get_for(tree)
 				out.append("farmer: %d zone cells (%s); seeds in stock %d, sheaves in stock %d (reserve %d)" % [fm.farm_cells.size(), fm.farm_summary(), load("res://scripts/farm_jobs.gd").seeds_in_stock(tree, ai), load("res://scripts/farm_jobs.gd").sheaves_in_stock(tree), colonist.colony.farm_seed_reserve])
+			&"smith":
+				var forge_list: Array = tree.get_nodes_in_group("forges")
+				var worst: Dictionary = load("res://scripts/smith_jobs.gd").worst_tool(colonist)
+				out.append("smith: %d forges; most worn tool %s; queue %d; iron %d" % [forge_list.size(), (str(worst["kind"]) + " " + str(int(float(worst["fraction"]) * 100.0)) + "%") if not worst.is_empty() else "none under 50%", forge_list[0].queue_total() if not forge_list.is_empty() else 0, forge_list[0].stock(&"iron_ingot") if not forge_list.is_empty() else 0])
 			&"builder":
 				var all_bps: Array = Logistics.blueprints(tree)
 				out.append("builder: %d blueprints (%d in rooms of buildings)" % [all_bps.size(), all_bps.filter(func(b) -> bool: return Logistics.room_of(tree, b.global_position) != null).size()])

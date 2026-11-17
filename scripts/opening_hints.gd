@@ -124,7 +124,7 @@ func _take_text(tool: String) -> String:
 
 # A delimbed log is lying ready, or he is dragging one, or the pit saw has one loaded or is sawing.
 func _log_ready() -> bool:
-	if player != null and player.is_dragging():
+	if player != null and player.dragging_log():
 		return true
 	for tree in get_tree().get_nodes_in_group("trees"):
 		if tree.is_delimbed() and tree.log_node() != null:

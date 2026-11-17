@@ -32,6 +32,10 @@ func _init(carrier_node: Node2D, facing_sprite: AnimatedSprite2D) -> void:
 func is_dragging() -> bool:
 	return log_node != null
 
+# WHAT is being dragged, by its id (HeavyItem: &"log" or &"large_stone"; &"" when nothing is). The drag itself is the same for every heavy item.
+func heavy_kind() -> StringName:
+	return HeavyItem.kind_of(log_node)
+
 # Where he stops to pick up a lying log: level with it, just beyond whichever end is
 # nearest him, at the same spacing he keeps while dragging it.
 func pickup_point(trunk: Sprite2D, nudge: Vector2 = Vector2.ZERO) -> Vector2:
@@ -54,6 +58,9 @@ func attach(trunk: Sprite2D) -> void:
 		trunk.reparent(main)
 	log_node = trunk
 	log_tied_top = pickup_tied_top
+	# (a stone taken from the Storage's yard is no longer in it)
+	if "in_yard" in trunk:
+		trunk.in_yard = false
 
 	rope = Line2D.new()
 	rope.width = 1.0
@@ -76,6 +83,9 @@ func drop() -> Sprite2D:
 	update()
 	log_node = null
 	_remove_rope()
+	# (a large stone put down is nobody's again: the claim that went with the rope goes)
+	if dropped != null and HeavyItem.kind_of(dropped) == &"large_stone":
+		dropped.set_meta(&"claimed_by", null)
 	return dropped
 
 func _remove_rope() -> void:

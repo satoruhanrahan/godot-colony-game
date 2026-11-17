@@ -32,7 +32,7 @@ var asleep_outdoors: Callable = func() -> bool: return false
 var awake: Callable = func() -> bool: return true
 
 func _ready() -> void:
-	z_index = 100
+	z_index = DrawLayers.LABELS
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	top_level = true
 	# (The bars on hover are the shared overlay's, see character_bars.gd; this keeps the icons above the head.)

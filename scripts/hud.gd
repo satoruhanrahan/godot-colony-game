@@ -61,7 +61,8 @@ func is_minimal() -> bool:
 
 # Shows a message on the message line (see the top of the file for the rules).
 func say(text: String) -> void:
-	if text == "":
+	# (nothing, or only blanks: a refusal that is already said stays silent and must not wipe the message on screen)
+	if text.strip_edges() == "":
 		return
 	if text == _last_text and _clock - _last_shown_at < repeat_window:
 		return

@@ -30,6 +30,26 @@ extends Node2D
 @export var starting_basket_offset: Vector2 = Vector2(58, 28)
 
 # The trees (see tree_scatter.gd): natural groves and lone trees instead of a grid, the same every run for the same seed.
+@export_group("Island")
+# The seed of the island (IslandGen.build_island): the same seed is always the same coast, so the starting layout is stable.
+@export var island_seed: int = 11
+@export_group("Ship dock")
+## How many cells the boardwalk runs out from the shore (its last row is a three-cell-wide head; the ship lies beyond its end).
+@export var pier_length_cells: int = 3
+## The shore cell the boardwalk starts from. (-9999, -9999) = the best coast cell near the cabin (DockPlanner); set a land cell with ocean in front of it to choose.
+@export var dock_cell_override: Vector2i = Vector2i(-9999, -9999)
+## HULL_ANCHOR: the point on the ship at the top edge of its hull (where the deck begins), in the pixels of res://sprites/ship.png (facing west). The gangplank's top-centre goes there and
+## its bottom-centre at the end of the boardwalk; the ship docks where those are one plank length apart (DockPlanner). The default (62, 84) is the middle of the drawn ship at its deck
+## row; (-1, -1) works it out from the picture again. Adjust it when the final ship art exists.
+@export var hull_anchor: Vector2 = Vector2(62.0, 84.0)
+## Nudges the ship's resting place (pixels, added to the planned berth) and the boarding point where people step between boardwalk and ship.
+@export var ship_dock_offset: Vector2 = Vector2.ZERO
+@export var boarding_offset: Vector2 = Vector2.ZERO
+@export_group("Mine")
+## The underground map's size in cells (32 px, like the world's) and how long one rock cell takes to dig with the pickaxe (seconds).
+@export var mine_width: int = 48
+@export var mine_height: int = 32
+@export var dig_time: float = 6.0
 @export_group("Trees")
 # The scene used to hold this many trees on a regular grid; the new count is this times trees_count_multiplier.
 @export var trees_original_count: int = 6
@@ -50,6 +70,7 @@ extends Node2D
 var tree_layout: Dictionary = {}
 
 const PlankPiles = preload("res://scripts/plank_piles.gd")
+const ToolConfig = preload("res://scripts/tool_config.gd")
 const TreeScatter = preload("res://scripts/tree_scatter.gd")
 const TreeScene = preload("res://scenes/Tree.tscn")
 
@@ -66,8 +87,36 @@ func _enter_tree() -> void:
 	# The water data first (before any child is readied, so the bushes, grass and everything else placed on the
 	# ground keep out of it); its picture and collision are added once the tree is up.
 	var cabin_node: Node2D = get_node_or_null("Cabin")
-	WaterMap.generate(cabin_node.position if cabin_node != null else Vector2(160, 73))
+	var cabin_at: Vector2 = cabin_node.position if cabin_node != null else Vector2(160, 73)
+	WaterMap.generate(cabin_at, island_seed, _island_protect())
+	# the landing on the coast nearest to the cabin: planned now, so the trees keep off it (the quay's cells become PIER: walkable, not buildable)
+	var avoid: Array = [[cabin_at, 56.0]]
+	if WaterMap.mine_entrance_cell.x > -9000:
+		avoid.append([(Vector2(WaterMap.mine_entrance_cell) + Vector2(1.0, 1.0)) * 32.0, 64.0])
+	for node_name in ["PitSaw", "House", "Storage", "Sawmill", "PlankYard", "MainCharacter", "LandingPoint"]:
+		var n: Node2D = get_node_or_null(node_name)
+		# (what the opening takes out of the scene is not in the way)
+		if n != null and not (opening_mode and REMOVED_IN_OPENING.has(node_name)):
+			avoid.append([n.position, 64.0])
+	var dock: Dictionary = DockPlanner.dock_data(hull_anchor)
+	WaterMap.dock_plan = DockPlanner.plan(cabin_at, avoid, pier_length_cells, dock_cell_override, dock)
+	if not bool(WaterMap.dock_plan.get("ok", false)) and pier_length_cells > 2:
+		# (the water in front of the coast is too shallow for the boardwalk and the ship: a shorter boardwalk is tried)
+		push_warning("DockPlanner: no site for a boardwalk of %d cells, trying %d" % [pier_length_cells, pier_length_cells - 1])
+		WaterMap.dock_plan = DockPlanner.plan(cabin_at, avoid, pier_length_cells - 1, dock_cell_override, dock)
+	if bool(WaterMap.dock_plan.get("ok", false)):
+		WaterMap.dock_plan["board_point"] = WaterMap.dock_plan["board_point"] + boarding_offset
+		WaterMap.dock_plan["ship_offset"] = ship_dock_offset
+		WaterMap.set_pier(WaterMap.dock_plan["quay_cells"])
+		WaterMap.set_gangplank_cells(WaterMap.dock_plan["gangplank_cells"])
+	print("ISLAND seed %d: %s; %s" % [island_seed, str(WaterMap.island["stats"]), String(WaterMap.dock_plan.get("report", ""))])
 	_add_water_layer.call_deferred()
+	_place_boulders()
+	_place_mine_entrance()
+	_place_clay_deposits()
+	# (debug only: F2 shows the draw order: the sort points of the y-sorted things and the layer of whatever is under the cursor)
+	if OS.is_debug_build():
+		add_child(DrawDebug.new())
 	_place_trees()
 	if not opening_mode:
 		return
@@ -83,6 +132,69 @@ func _enter_tree() -> void:
 # The trees, placed before anything else is readied (the Lumberjack, bushes, grass and the opening's items all look at
 # the "trees" group, so the trees come first in the scene). They keep away from the cabin, the creek, the buildings and
 # the places the opening puts its supplies and its people.
+# The boulders the island seed placed (WaterMap.boulder_cells): each in the middle of its cell, with its 3 charges.
+const BoulderScene = preload("res://scenes/Boulder.tscn")
+@export var boulder_quarry_time: float = 10.0
+
+# THE MINE ENTRANCE the island seed placed (WaterMap.mine_entrance_cell: the left cell of its 2 x 1 rock face): its origin is the bottom-centre of the face.
+func _place_mine_entrance() -> void:
+	var cell: Vector2i = WaterMap.mine_entrance_cell
+	if cell.x < -9000:
+		return
+	var entrance := MineEntrance.new()
+	entrance.position = Vector2((float(cell.x) + 1.0) * 32.0, (float(cell.y) + 1.0) * 32.0)
+	entrance.mine_cols = mine_width
+	entrance.mine_rows = mine_height
+	entrance.dig_time = dig_time
+	entrance.mine_seed = island_seed
+	add_child(entrance)
+
+# THE CLAY DEPOSITS the island seed chose (WaterMap.clay_cells, in the seed's order): the first WaterMap.clay_want of them that the dock, the landing, the buildings of the scene and the
+# boardwalk do not take (the same seed and the same scene always give the same ones). Each holds ToolConfig.clay_per_deposit clay.
+func _place_clay_deposits() -> void:
+	WaterMap.clay_placed.clear()
+	var keep_out: Array = []
+	for node_name in ["Cabin", "Storage", "Sawmill", "House", "PitSaw", "PlankYard", "LandingPoint", "MainCharacter"]:
+		var n: Node2D = get_node_or_null(node_name)
+		if n != null:
+			keep_out.append([n.position, 44.0])
+	if bool(WaterMap.dock_plan.get("ok", false)):
+		keep_out.append([WaterMap.dock_plan["land_point"], 56.0])
+		keep_out.append([WaterMap.dock_plan["board_point"], 48.0])
+		keep_out.append([(Vector2(WaterMap.dock_plan["land_cell"]) + Vector2(0.5, 0.5)) * 32.0, 48.0])
+	var index: int = 1
+	for cell in WaterMap.clay_cells:
+		if WaterMap.clay_placed.size() >= WaterMap.clay_want:
+			break
+		var centre: Vector2 = (Vector2(cell) + Vector2(0.5, 0.5)) * 32.0
+		var taken: bool = WaterMap.pier_cells.has(cell) or WaterMap.gangplank_cells.has(cell)
+		for k in keep_out:
+			if centre.distance_to(k[0]) < float(k[1]):
+				taken = true
+		for b in WaterMap.boulder_cells:
+			if cell == b:
+				taken = true
+		if taken:
+			continue
+		var deposit := ClayDeposit.new()
+		deposit.name = "ClayDeposit%d" % index
+		deposit.cell = cell
+		deposit.clay_left = int(ToolConfig.cfg().clay_per_deposit)
+		deposit.position = centre
+		add_child(deposit)
+		WaterMap.clay_placed.append(cell)
+		index += 1
+
+func _place_boulders() -> void:
+	var index: int = 1
+	for cell in WaterMap.boulder_cells:
+		var b: Node2D = BoulderScene.instantiate()
+		b.name = "Boulder%d" % index
+		b.position = (Vector2(cell) + Vector2(0.5, 0.9)) * 32.0
+		b.quarry_time = boulder_quarry_time
+		add_child(b)
+		index += 1
+
 func _place_trees() -> void:
 	var cabin: Node2D = get_node_or_null("Cabin")
 	var cabin_at: Vector2 = cabin.position if cabin != null else Vector2(160, 73)
@@ -92,10 +204,19 @@ func _place_trees() -> void:
 		var node: Node2D = get_node_or_null(node_name)
 		if node != null:
 			keep_out.append([node.position, 60.0 if node_name in ["Storage", "Sawmill", "House", "PitSaw"] else 44.0])
+	for cell in WaterMap.boulder_cells:
+		keep_out.append([(Vector2(cell) + Vector2(0.5, 0.5)) * 32.0, 40.0])
+	if WaterMap.mine_entrance_cell.x > -9000:
+		keep_out.append([(Vector2(WaterMap.mine_entrance_cell) + Vector2(1.0, 1.5)) * 32.0, 70.0])
 	# the opening's supplies lie round the landing point
 	var landing: Node2D = get_node_or_null("LandingPoint")
 	if landing != null:
 		keep_out.append([landing.position + Vector2(48, 0), 72.0])
+	# the ship's landing: the quay, and the ground behind it
+	if bool(WaterMap.dock_plan.get("ok", false)):
+		keep_out.append([WaterMap.dock_plan["land_point"], 80.0])
+		keep_out.append([WaterMap.dock_plan["board_point"], 60.0])
+		keep_out.append([(Vector2(WaterMap.dock_plan["land_cell"]) + Vector2(0.5, 0.5)) * 32.0, 56.0])
 	var count: int = int(round(trees_original_count * trees_count_multiplier))
 	var result: Dictionary = TreeScatter.generate({
 		"count": count, "seed": tree_seed, "cabin": cabin_at, "clear_radius_tiles": tree_clear_radius_cabin,
@@ -169,6 +290,34 @@ func _add_water_layer() -> void:
 	var layer: Node2D = (load("res://scripts/water_layer.gd") as GDScript).new()
 	layer.name = "WaterLayer"
 	add_child(layer)
+	# the camera shows the ocean but never past the edge of the map
+	var cam: Camera2D = get_node_or_null("Camera2D")
+	if cam != null and WaterMap.active:
+		cam.set_outdoor_limits(Rect2i(WaterMap.origin.x * WaterMap.TILE, WaterMap.origin.y * WaterMap.TILE, WaterMap.cols * WaterMap.TILE, WaterMap.rows * WaterMap.TILE))
+	# whatever the scene or the opening put where the ocean is moves to the nearest land (reported once)
+	_fit_to_island.call_deferred()
+
+# What was moved to fit the island (IslandFit): [{"name", "from", "to", "why"}].
+var island_moved: Array = []
+
+func _fit_to_island() -> void:
+	await get_tree().process_frame
+	island_moved = IslandFit.fit(self)
+	for m in island_moved:
+		print("ISLAND moved %s from %s to %s (%s)" % [m["name"], str(m["from"]), str(m["to"]), m["why"]])
+	if island_moved.is_empty():
+		print("ISLAND: nothing had to move")
+
+# The places that must stay land: the cabin and the starting yard, the buildings and the yard markers of the scene, the player start and the landing point (each a cell and a radius
+# in cells, only the part inside the old 20 x 20 square counts).
+func _island_protect() -> Array:
+	var out: Array = []
+	var radii: Dictionary = {"Cabin": 4.5, "House": 2.5, "Storage": 2.5, "Sawmill": 2.5, "PitSaw": 2.5, "PlankYard": 2.5, "MainCharacter": 3.5, "LandingPoint": 4.5}
+	for node_name in radii:
+		var n: Node2D = get_node_or_null(node_name)
+		if n != null and not (opening_mode and REMOVED_IN_OPENING.has(node_name)):
+			out.append([Vector2i(floori(n.position.x / 32.0), floori(n.position.y / 32.0)), float(radii[node_name])])
+	return out
 
 func place_food_start() -> void:
 	var cfg: Resource = FoodConfig.cfg()
@@ -189,6 +338,8 @@ func place_food_start() -> void:
 @export var yard_column_px: float = 40.0
 @export var yard_row_px: float = 34.0
 @export var yard_columns: int = 3
+# Iron ingots in the starting yard (the forge's repair material; ships bring more).
+@export var starting_ingots: int = 3
 # What was placed: [{kind, position}], for the self-check and the report.
 var start_yard: Array = []
 
@@ -200,6 +351,8 @@ func _place_start_yard(anchor: Vector2, cfg: Resource) -> void:
 		[&"planks", starting_planks], [&"saw_blade", 0], [&"basket", 0],
 		[&"seed_bag", cfg.start_seed_bag_seeds], [&"bucket", 0], [&"dough_board", 0],
 	]
+	for i in starting_ingots:
+		items.append([&"iron_ingot", 0])
 	var map := Rect2(0, 0, 640, 640)
 	start_yard.clear()
 	for i in items.size():
@@ -225,8 +378,12 @@ func _place_start_yard(anchor: Vector2, cfg: Resource) -> void:
 # The starting toolbox: beside the cabin, holding every tool of the start.
 const ToolBoxScene = preload("res://scenes/ToolBox.tscn")
 @export var toolbox_offset: Vector2 = Vector2(-70, 4)
-@export var starting_tools: Array[StringName] = [&"hammer", &"shovel", &"axe", &"hoe", &"sickle", &"fire_starter"]
+# (the pickaxe is there from the start: the Forge needs large stones and the stones need a pickaxe)
+@export var starting_tools: Array[StringName] = [&"hammer", &"shovel", &"axe", &"hoe", &"sickle", &"fire_starter", &"pickaxe"]
 var toolbox: Node2D = null
+
+# Torches in the starting toolbox: items to place in the mine (E on the floor or on a wall beside it), because the mine is dark and the first dig needs light.
+@export var starting_torches: int = 4
 
 func _place_toolbox(anchor: Vector2) -> void:
 	var GroundPlacement = load("res://scripts/ground_placement.gd")
@@ -236,6 +393,8 @@ func _place_toolbox(anchor: Vector2) -> void:
 	var list: Array = []
 	for tool in starting_tools:
 		list.append([tool, 0])
+	for i in starting_torches:
+		list.append([&"torch", 0])
 	box.init_contents = list
 	add_child(box)
 	toolbox = box
@@ -285,5 +444,5 @@ func _ready() -> void:
 	player.position = landing.position + player_start_offset
 	# The camera would catch up on its own next frame; start on him straight away.
 	var camera: Camera2D = get_node("Camera2D")
-	camera.global_position = (player.global_position + Vector2(0, -8)).round()
+	camera.snap()
 	# (The supplies are in the starting yard beside the cabin: see place_food_start.)

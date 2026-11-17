@@ -21,6 +21,7 @@ _mcp_game_helper="*res://addons/godot_ai/runtime/game_helper.gd"
 AudioManager="*res://scripts/audio_manager.gd"
 FastForward="*res://scripts/fast_forward.gd"
 Ui="*res://scripts/ui.gd"
+Unlocks="*res://scripts/unlocks.gd"
 
 [display]
 

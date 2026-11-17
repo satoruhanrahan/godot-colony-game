@@ -1,0 +1,14 @@
+{
+ "_comment": "THE UNLOCK REGISTRY (scripts/unlocks.gd). One entry per campaign star: its display name, the text shown ONCE when it is unlocked, the words that must never reach the player while it is locked (the self-check and the bug-bash search every UI string for them), and what it unlocks. A thing listed here is HIDDEN (absent from every list, tooltip and log, as if it did not exist) until the star is unlocked. 'buildables' are building type names, 'items' item ids, 'forge_rows' rows of the Forge panel, 'recipes' recipe ids. To add another industry star later, add a 'star_<name>' entry here (and call Unlocks.unlock('star_<name>') from the campaign): no code changes.",
+ "star_mining": {
+  "name": "Mining star",
+  "reveal_text": "The townspeople have learned to make iron in a bloomery.",
+  "words": ["charcoal", "bloom", "lining", "relin", "mining star", "star_mining"],
+  "unlocks": {
+   "buildables": ["Charcoal Burn", "Bloomery"],
+   "items": ["charcoal", "bloom"],
+   "forge_rows": ["forge_bloom"],
+   "recipes": ["charcoal_burn", "bloomery_smelt", "forge_bloom"]
+  }
+ }
+}

@@ -7,6 +7,9 @@ extends Sprite2D
 # bottom-centre of that art on the origin. The player picks it up with E and puts it down with
 # Q; the pit saw needs one to be finished.
 
+# How much is left of it (tool_wear.gd): -1 = new (at its maximum). It keeps this wherever it lies, in a hand, in a toolbox and in the pit saw.
+@export var durability: int = -1
+
 func _ready() -> void:
 	add_to_group("saw_blades")
 

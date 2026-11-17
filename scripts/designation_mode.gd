@@ -18,11 +18,19 @@ extends Node2D
 const Orders = preload("res://scripts/colonist_orders.gd")
 const Logistics = preload("res://scripts/logistics.gd")
 
-const ICON_PATHS: Dictionary = {&"chop": "res://ui/designation_axe.png", &"build": "res://ui/designation_hammer.png", &"saw": "res://ui/designation_saw.png"}
+const ICON_PATHS: Dictionary = {&"chop": "res://ui/designation_axe.png", &"build": "res://ui/designation_hammer.png", &"saw": "res://ui/designation_saw.png", &"quarry": "res://ui/designation_pickaxe.png"}
 const HINT: String = "Drag to mark, click a marked item to unmark, right-click or Esc to finish."
+const DIG_HINT: String = "Drag to mark the rock to dig, click a marked cell to unmark, right-click or Esc to finish."
+const ENTER_MINE_TEXT: String = "Enter the mine to mark cells to dig"
+const ARMED_TEXT: String = "Go into the mine to mark cells to dig. Esc or right-click to cancel."
 const CLICK_PX: float = 5.0
 
 var active: bool = false
+# ARMED (the Dig mode only, the one mode that works in one place only): the button was pressed outside the mine. The banner says to go in; the moment the player is in the mine the mode
+# starts by itself. Esc / right-click, another colonist selected, another role of his, or another designation mode cancels it; a letter or a sleep does not.
+var armed: bool = false
+var _armed_selected: Node = null
+var _armed_roles: Array = []
 var colonist = null
 var type: StringName = &""
 
@@ -137,13 +145,71 @@ func _exit_tree() -> void:
 		_banner.queue_free()
 
 func is_active() -> bool:
-	return active
+	return active or armed
+
+# The button of a mode that works in one place only (Dig), pressed elsewhere: the banner says where to go and the mode starts when the player gets there.
+func arm(who) -> void:
+	if active:
+		leave()
+	colonist = who
+	type = &"dig"
+	armed = true
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	_armed_selected = colony.selected if colony != null else null
+	_armed_roles = who.orders.roles.duplicate() if who != null and who.get("orders") != null else []
+	_banner_title.visible = true
+	_banner_title.text = Orders.TASK_NAMES[type]
+	_banner_label.text = ARMED_TEXT
+	_banner.visible = true
+	Ui.sfx("ui_open")
+
+func disarm(say_it: bool = true) -> void:
+	if not armed:
+		return
+	armed = false
+	if not active:
+		_banner.visible = false
+	Ui.sfx("ui_close")
+	if say_it:
+		_say("Dig cancelled")
+
+# Every frame: an armed mode starts when the player is in the mine, or is cancelled when the colonist or his roles are not what they were; an active Dig mode ends when the player leaves the mine.
+func _update_armed() -> void:
+	var room: MineInterior = _mine_room()
+	var inside: bool = room != null and room.player_inside
+	if armed:
+		var colony: Node = get_tree().get_first_node_in_group("colony")
+		if colony != null and colony.selected != _armed_selected:
+			disarm()
+			return
+		if colonist != null and is_instance_valid(colonist) and colonist.get("orders") != null and colonist.orders.roles != _armed_roles:
+			disarm()
+			return
+		if colonist == null or not is_instance_valid(colonist):
+			disarm()
+			return
+		if inside:
+			var who = colonist
+			armed = false
+			# (what was left open of the panels goes, as when the mode is started from the button)
+			if colony != null and colony.colonist_list != null and colony.colonist_list.is_open:
+				colony.colonist_list.close()
+			if who.get("orders_panel") != null and who.orders_panel != null and who.orders_panel.is_open:
+				who.orders_panel.close()
+			start(who, &"dig")
+			# (selected someone else meanwhile? the banner says whom the marks go to)
+			if colony != null and colony.selected != who:
+				_banner_title.text = "%s: the marks go to %s" % [Orders.TASK_NAMES[&"dig"], who.display_name if who.get("display_name") != null else "anyone"]
+	elif active and type == &"dig" and not inside:
+		# (he left the mine: the mode ends, every mark stays, and it is not armed again)
+		leave()
 
 # --- Starting and ending -----------------------------------------------------------------------------------------------------
 
 func start(who, task_type: StringName) -> void:
 	if active:
 		leave()
+	armed = false
 	colonist = who
 	type = task_type
 	active = true
@@ -156,9 +222,17 @@ func start(who, task_type: StringName) -> void:
 	_preview = []
 	_banner_title.visible = true
 	_banner_title.text = Orders.TASK_NAMES[type]
-	_banner_label.text = HINT
+	_banner_label.text = DIG_HINT if type == &"dig" else HINT
 	_banner.visible = true
 	Ui.sfx("ui_open")
+
+# Everybody whose task list has marks: the colonists, and "Anyone" (the shared list).
+func _owners() -> Array:
+	var out: Array = get_tree().get_nodes_in_group("colonists").duplicate()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if colony != null and colony.anyone != null:
+		out.append(colony.anyone)
+	return out
 
 func _end() -> void:
 	active = false
@@ -168,6 +242,7 @@ func _end() -> void:
 	_zones.drag = Rect2()
 	_zones.queue_redraw()
 	_banner.visible = false
+	_clear_dig_preview()
 	var player: Node = get_tree().get_first_node_in_group("player")
 	if player != null:
 		player.designating = false
@@ -179,8 +254,13 @@ func leave() -> void:
 	var task: Dictionary = colonist.orders.task_of(type)
 	if not task.is_empty() and _task_empty(task):
 		colonist.orders.tasks.erase(task)
+	var who = colonist
+	var was_dig: bool = type == &"dig"
 	_end()
 	Ui.sfx("ui_close")
+	# (the Dig mode: the cells are marked in the mine, and he is sent to dig them now - the order begins when the marking is finished; with nothing marked it says so)
+	if was_dig and who != null and is_instance_valid(who) and who.orders.task_of(&"dig").is_empty():
+		MineJobs.give_order(who)
 
 # (The old name, kept for callers: finishing and leaving are the same thing now.)
 func finish() -> void:
@@ -188,6 +268,9 @@ func finish() -> void:
 
 # Esc / right-click: with a drag going on it cancels only that drag (nothing is marked, the mode goes on); otherwise it leaves the mode.
 func cancel() -> void:
+	if armed and not active:
+		disarm()
+		return
 	if not active:
 		return
 	if _from != Vector2.INF:
@@ -216,6 +299,8 @@ func _task_empty(task: Dictionary) -> bool:
 			return task["saw"] == null or not is_instance_valid(task["saw"])
 		&"haul":
 			return task["zone"].size == Vector2.ZERO
+		&"quarry":
+			return task["boulders"].is_empty()
 	return false
 
 func _say(text: String) -> void:
@@ -226,6 +311,11 @@ func _say(text: String) -> void:
 # --- Input ------------------------------------------------------------------------------------------------------------------------
 
 func _input(event: InputEvent) -> void:
+	# (armed, outside: a right-click cancels it; nothing else of the mouse is taken)
+	if armed and not active and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+		get_viewport().set_input_as_handled()
+		disarm()
+		return
 	if not active:
 		return
 	# (Keys are none of its business: Esc is the Ui's, in one place, and comes here as cancel() through Ui.register_closable.)
@@ -319,6 +409,14 @@ func _targets_at(a: Vector2, b: Vector2) -> Array:
 				var prect: Rect2 = Rect2(pit.global_position.x - 16.0, pit.global_position.y - 14.0, 32.0, 18.0)
 				if (is_click and prect.has_point(a)) or (not is_click and box.intersects(prect)):
 					hit.append(pit)
+		&"quarry":
+			# the boulders with a charge left, under the click or inside the box (the same selection as the trees: a drag only adds, a click on a marked one unmarks it)
+			for boulder in get_tree().get_nodes_in_group("boulders"):
+				if boulder.is_queued_for_deletion() or boulder.charges <= 0:
+					continue
+				var brect: Rect2 = boulder.footprint_rect()
+				if (is_click and brect.has_point(a)) or (not is_click and box.intersects(brect)):
+					hit.append(boulder)
 	return hit
 
 func _is_marked(task: Dictionary, node: Node) -> bool:
@@ -329,6 +427,8 @@ func _is_marked(task: Dictionary, node: Node) -> bool:
 			return task["blueprints"].has(node)
 		&"saw":
 			return task.get("saw") == node
+		&"quarry":
+			return task["boulders"].has(node)
 	return false
 
 # The plot cells (11 px) a box covers, at most 60 x 60 of them.
@@ -362,8 +462,74 @@ func _apply_farm(a: Vector2, b: Vector2, erase: bool) -> Dictionary:
 			count += 1
 	return {"count": count, "removing": false}
 
+# --- The Dig designation: marks on the cells of the mine (they belong to the mine, MineInterior.marks, not to a colonist) ---------------------------------------------------------------
+
+func _mine_room() -> MineInterior:
+	var room: MineInterior = MineInterior.instance
+	return room if room != null and is_instance_valid(room) else null
+
+# The rock cells a box covers, at most 60 x 60, that are not marked yet (bedrock and floor are not marked).
+func _dig_cells_in(a: Vector2, b: Vector2) -> Array:
+	var room: MineInterior = _mine_room()
+	var out: Array = []
+	if room == null:
+		return out
+	var c0: Vector2i = room.cell_of(a)
+	var c1: Vector2i = room.cell_of(b)
+	for x in range(mini(c0.x, c1.x), mini(c0.x, c1.x) + mini(60, absi(c1.x - c0.x) + 1)):
+		for y in range(mini(c0.y, c1.y), mini(c0.y, c1.y) + mini(60, absi(c1.y - c0.y) + 1)):
+			var cell := Vector2i(x, y)
+			if room.is_diggable_kind(cell) and not room.is_marked(cell):
+				out.append(cell)
+	return out
+
+# The same selection rules as every kind: a plain click on a marked cell unmarks it, a click on a bare one marks it, a drag only ever adds. {"count", "removing", "message"}.
+func _apply_dig(a: Vector2, b: Vector2, erase: bool) -> Dictionary:
+	var room: MineInterior = _mine_room()
+	var player: Node = get_tree().get_first_node_in_group("player")
+	if room == null or player == null or not room.player_inside:
+		return {"count": 0, "removing": false, "message": ENTER_MINE_TEXT}
+	var is_click: bool = a.distance_to(b) < CLICK_PX
+	if is_click:
+		var cell: Vector2i = room.cell_of(a)
+		if erase or room.is_marked(cell):
+			return {"count": 1 if room.unmark_cell(cell) else 0, "removing": true, "message": ""}
+		var why: String = room.mark_cell(cell)
+		return {"count": 1 if room.is_marked(cell) else 0, "removing": false, "message": why}
+	var count: int = 0
+	for cell in _dig_cells_in(a, b):
+		room.mark_cell(cell)
+		if room.is_marked(cell):
+			count += 1
+	var message: String = ""
+	if count == 0:
+		# (a box over bedrock only: say why nothing was marked)
+		var c0: Vector2i = room.cell_of(a)
+		var c1: Vector2i = room.cell_of(b)
+		for x in range(mini(c0.x, c1.x), maxi(c0.x, c1.x) + 1):
+			for y in range(mini(c0.y, c1.y), maxi(c0.y, c1.y) + 1):
+				if room.kind_at(Vector2i(x, y)) == MineInterior.BEDROCK:
+					message = "Solid rock"
+	return {"count": count, "removing": false, "message": message}
+
+func _clear_dig_preview() -> void:
+	var room: MineInterior = _mine_room()
+	if room != null and not room.preview_cells.is_empty():
+		room.preview_cells = []
+
+func _update_dig_preview() -> void:
+	var room: MineInterior = _mine_room()
+	if room == null:
+		return
+	if active and type == &"dig" and _from != Vector2.INF and room.player_inside:
+		room.preview_cells = _dig_cells_in(_from, _to) if _from.distance_to(_to) >= CLICK_PX else []
+	elif not room.preview_cells.is_empty():
+		room.preview_cells = []
+
 func _noun(count: int) -> String:
 	match type:
+		&"dig":
+			return "cell" if count == 1 else "cells"
 		&"farm":
 			return "cell" if count == 1 else "cells"
 		&"chop":
@@ -372,6 +538,8 @@ func _noun(count: int) -> String:
 			return "blueprint" if count == 1 else "blueprints"
 		&"saw":
 			return "pit saw" if count == 1 else "pit saws"
+		&"quarry":
+			return "boulder" if count == 1 else "boulders"
 	return "things"
 
 # THE ONE WAY a selection is made, for every kind: marks what is under the click / inside the box (a plain click on ONE thing that is already marked
@@ -383,6 +551,16 @@ func _apply(a: Vector2, b: Vector2, erase: bool) -> int:
 	if type == &"haul":
 		count = _apply_zone(Rect2(a, Vector2.ZERO).expand(b), is_click, erase)
 		_say(("Removed the hauling area" if erase else "Designated the hauling area") if count > 0 else ("Nothing to remove here" if erase else "Nothing to designate here"))
+	elif type == &"dig":
+		var dres: Dictionary = _apply_dig(a, b, erase)
+		count = dres["count"]
+		removing = dres["removing"]
+		if String(dres["message"]) != "":
+			_say(String(dres["message"]))
+		elif count > 0:
+			_say("%s %d %s" % ["Unmarked" if removing else "Marked", count, _noun(count)])
+		else:
+			_say("Nothing to unmark here" if removing else "Nothing to mark here")
 	elif type == &"farm":
 		var res: Dictionary = _apply_farm(a, b, erase)
 		count = res["count"]
@@ -423,7 +601,7 @@ func _apply_one(task: Dictionary, node: Node, removing: bool) -> bool:
 			if task["trees"].has(node) or (node.is_delimbed() and node.logs_ready == 0):
 				return false
 			# one colonist per tree: a tree marked for someone else moves to this one
-			for other in get_tree().get_nodes_in_group("colonists"):
+			for other in _owners():
 				if other != colonist:
 					var ot: Dictionary = other.orders.task_of(&"chop")
 					if not ot.is_empty():
@@ -439,6 +617,22 @@ func _apply_one(task: Dictionary, node: Node, removing: bool) -> bool:
 			if task["blueprints"].has(node):
 				return false
 			task["blueprints"].append(node)
+			_watch(node)
+			return true
+		&"quarry":
+			if removing:
+				var had_boulder: bool = task["boulders"].has(node)
+				task["boulders"].erase(node)
+				return had_boulder
+			if task["boulders"].has(node):
+				return false
+			# one colonist per boulder: a boulder marked for someone else moves to this one
+			for other in _owners():
+				if other != colonist:
+					var oq: Dictionary = other.orders.task_of(&"quarry")
+					if not oq.is_empty():
+						oq["boulders"].erase(node)
+			task["boulders"].append(node)
 			_watch(node)
 			return true
 		&"saw":
@@ -487,6 +681,8 @@ func _process(delta: float) -> void:
 		_preview = []
 	if not (active and _from != Vector2.INF) and not _farm_preview.is_empty():
 		_farm_preview = []
+	_update_dig_preview()
+	_update_armed()
 	_banner_place()
 	_update_marks()
 
@@ -509,7 +705,7 @@ func _update_marks() -> void:
 	for n in _preview:
 		if is_instance_valid(n):
 			outlined_now.append(n)
-	for col in get_tree().get_nodes_in_group("colonists"):
+	for col in _owners():
 		for task in col.orders.tasks:
 			match task["type"]:
 				&"chop":
@@ -523,6 +719,11 @@ func _update_marks() -> void:
 						if not target_done(&"build", bp) and (Logistics.room_of(get_tree(), bp.global_position) == null or (player_now != null and player_now.inside_building != null and Logistics.host_of(get_tree(), bp.global_position) == player_now.inside_building)):
 							points.append([&"build", bp.global_position + Vector2(0, -(bp.get("texture").get_height() * 0.8) if bp.get("texture") != null else -30.0)])
 							outlined_now.append(bp)
+				&"quarry":
+					for bq in task["boulders"]:
+						if not target_done(&"quarry", bq):
+							points.append([&"quarry", bq.global_position + Vector2(0, -34)])
+							outlined_now.append(bq)
 				&"saw":
 					var pit = task.get("saw")
 					if pit != null and not target_done(&"saw", pit):
@@ -587,11 +788,13 @@ static func target_done(task_type: StringName, node) -> bool:
 			return node.is_delimbed() and node.logs_ready == 0 and node.log_claimed_by == null
 		&"build":
 			return node.is_finished()
+		&"quarry":
+			return node.charges <= 0
 	return false
 
 func clear_designation(target) -> int:
 	var removed: int = 0
-	for col in get_tree().get_nodes_in_group("colonists"):
+	for col in _owners():
 		for task in col.orders.tasks.duplicate():
 			var had: bool = false
 			match task["type"]:
@@ -599,6 +802,8 @@ func clear_designation(target) -> int:
 					had = _drop_from(task["trees"], target)
 				&"build":
 					had = _drop_from(task["blueprints"], target)
+				&"quarry":
+					had = _drop_from(task["boulders"], target)
 				&"saw":
 					if task.get("saw") == target:
 						task["saw"] = null
@@ -627,6 +832,8 @@ func _task_emptied(col, task: Dictionary) -> void:
 			empty = task["trees"].is_empty()
 		&"build":
 			empty = task["blueprints"].is_empty()
+		&"quarry":
+			empty = task["boulders"].is_empty()
 		&"saw":
 			empty = task.get("saw") == null
 	if empty and not col.order_ai.work_allowed():
@@ -651,7 +858,7 @@ func _on_target_built(building) -> void:
 # In a debug build it says so, once for each kind of thing: a path that ends a target's life without clear_designation. Returns how many it removed.
 func sweep() -> int:
 	var removed: int = 0
-	for col in get_tree().get_nodes_in_group("colonists"):
+	for col in _owners():
 		for task in col.orders.tasks.duplicate():
 			var found: int = 0
 			match task["type"]:
@@ -659,6 +866,8 @@ func sweep() -> int:
 					found = _prune(task["trees"], &"chop")
 				&"build":
 					found = _prune(task["blueprints"], &"build")
+				&"quarry":
+					found = _prune(task["boulders"], &"quarry")
 				&"saw":
 					var pit = task.get("saw")
 					if pit != null and target_done(&"saw", pit):
@@ -732,6 +941,9 @@ func _set_outline(node: Node, on: bool) -> void:
 			var s: Node = node.get_node_or_null(part)
 			if s is Sprite2D:
 				sprites.append(s)
+	elif node.is_in_group("boulders"):
+		if node.get("sprite") is Sprite2D:
+			sprites.append(node.sprite)
 	elif node is Sprite2D:
 		sprites.append(node)
 	for s in sprites:

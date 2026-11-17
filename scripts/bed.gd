@@ -42,7 +42,7 @@ static var _wooden_cache: Dictionary = {}
 static var _warned: Dictionary = {}
 
 # Above the ground tiles (z -2), below everything that is depth-sorted (z 0).
-const DECAL_Z: int = -1
+const DECAL_Z: int = DrawLayers.GROUND_DECOR
 const NOT_INSIDE: String = "Wooden beds go inside a house."
 
 @export var kind: Kind = Kind.STRAW

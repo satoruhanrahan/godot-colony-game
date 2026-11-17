@@ -5,10 +5,16 @@ extends RefCounted
 # colonists, the workers and the player's click-to-walk share. The pictures and the collision are made from it by
 # WaterLayer. Thirst (later) should use the same queries.
 #
-# The world has ONE small creek: about 2 tiles wide (3 at most), meandering from one map edge to another, all of it
-# SHALLOW water you can walk through (slowed to creek_speed_multiplier, with a soft splash). Nothing is built, tilled,
-# sown or put down on water (Footprints.rect_blocked says a rectangle touching ANY water is blocked); the bucket fills
-# from it.
+# THE ISLAND. The map is an island in the ocean: the ocean (SEA: shallow-looking, DEEP: far from the coast) is made by IslandGen.build_island and fills the ring of cells all round
+# the 20 x 20 square the game was built on and bites irregular bays into its edges; the data (`tiles`, `origin`, `cols`, `rows`) covers the whole map, so cell coordinates can be
+# negative. The ocean is not walkable and nothing is built, tilled or put on it or within one cell of it (it blocks everybody like deep water: a collision body for the player,
+# routing for everyone else). The jetty of the landing is laid over the ocean as PIER cells: walkable, not buildable. Past the data is open ocean.
+#
+# The world has ONE small FRESHWATER STREAM (IslandGen makes it from the island seed): a spring pond of a few cells inland and a stream about 2 tiles wide that meanders across the
+# island to the coast, where it enters the sea at a river mouth. All of it is SHALLOW water you can walk through (slowed to creek_speed_multiplier, with a soft splash). Every water
+# cell is FRESH (the stream and its pond: kind SHALLOW = FRESH) or SALT (the ocean: SEA and DEEP); only fresh water may fill a bucket, water crops or make dough, and
+# find_fresh_water_near() is the ONE query for "where is water I can use" (a well would plug in there). Nothing is built, tilled, sown or put down on water
+# (Footprints.rect_blocked says a rectangle touching ANY water is blocked).
 #  - DEEP is kept as an optional, UNUSED tile type: nothing generates it, but if a map ever holds deep tiles they block
 #    everybody (a collision body for the player, routing for everyone else) and water_deep.png is drawn for them.
 #  - Routing (only does anything when there is deep water): an A* grid of 16 px cells where deep water is solid.
@@ -17,17 +23,46 @@ extends RefCounted
 const FoodConfig = preload("res://scripts/food_config.gd")
 const FootstepSounds = preload("res://scripts/footstep_sounds.gd")
 
+const IslandGen = preload("res://scripts/island_gen.gd")
+
 const TILE: int = 32
-const COLS: int = 20
-const ROWS: int = 20
+# The 20 x 20 square the game was built on: the creek is carved inside it, and the island's land lies inside it.
+const CREEK_COLS: int = 20
+const CREEK_ROWS: int = 20
 const SUB: int = 16
 
 const LAND: int = 0
 const SHALLOW: int = 1
+const FRESH: int = 1   # (the same cells: the stream and its spring pond are the shallow, walkable, fresh water)
 const DEEP: int = 2
+const SEA: int = 3
+const PIER: int = 4
 
+# The cells of the whole map (the island with its ocean): the first cell, how many, and the terrain of each (row by row).
+static var origin: Vector2i = Vector2i.ZERO
+static var cols: int = CREEK_COLS
+static var rows: int = CREEK_ROWS
 static var tiles: PackedByteArray = PackedByteArray()
 static var active: bool = false
+# The island as built (IslandGen's data) and its seed; the cells of the jetty.
+static var island: Dictionary = {}
+static var island_seed: int = 0
+static var island_protect: Array = []   # (the cells kept as land, as the island was built: for the tests)
+static var pier_cells: Array[Vector2i] = []
+# The cells the gangplank lies over (ocean while it is pulled in, PIER while it is laid): set_gangplank_cells at the start, set_gangplank(on) as it comes and goes.
+static var gangplank_cells: Array[Vector2i] = []
+static var _gang_saved: Dictionary = {}
+# The cells the boulders stand on (from the island seed: IslandGen._place_boulders).
+static var boulder_cells: Array[Vector2i] = []
+# The cells of the clay deposits' candidates, in the island seed's order (IslandGen._place_clay): the first clay_want are the intended ones, the rest spare.
+static var clay_cells: Array[Vector2i] = []
+static var clay_want: int = 0
+# The cells the clay deposits were actually put on (GameStart._place_clay_deposits: the candidates the dock, the buildings and the landing did not take).
+static var clay_placed: Array[Vector2i] = []
+# The left cell of the mine entrance's 2 x 1 rock face (from the island seed: IslandGen._place_mine_entrance), (-9999, -9999) when there is none.
+static var mine_entrance_cell: Vector2i = Vector2i(-9999, -9999)
+# Where the ship docks (DockPlanner's plan), or {}.
+static var dock_plan: Dictionary = {}
 static var has_deep: bool = false
 static var _astar: AStarGrid2D = null
 # Every tile of the creek (all shallow), and how the map was found (for the report).
@@ -36,136 +71,71 @@ static var creek_report: String = ""
 
 # --- Making the map ---------------------------------------------------------------------------------------------
 
-# A winding creek from the bottom edge to the right edge, far from the cabin (creek_cabin_min_tiles to
-# creek_cabin_max_tiles). Several layouts are tried, in a fixed order from creek_seed (0 = a random start), and the
-# first that suits wins, so the map is the same every run.
-static func generate(cabin: Vector2 = Vector2(160, 73)) -> void:
-	var cfg: Resource = FoodConfig.cfg()
-	var base_seed: int = cfg.creek_seed if cfg.creek_seed != 0 else randi()
-	var found: PackedByteArray = PackedByteArray()
-	var used: int = -1
-	var why: String = ""
-	for attempt in 600:
-		var candidate: PackedByteArray = _carve(cfg, base_seed + attempt)
-		why = _check(candidate, cabin, cfg)
-		if why == "":
-			found = candidate
-			used = attempt
-			break
-	if found.is_empty():
-		# (Never expected: keep the last layout rather than no creek.)
-		found = _carve(cfg, base_seed)
-		creek_report = "no layout met the rules (%s)" % why
-	else:
-		creek_report = "layout %d of seed %d" % [used, base_seed]
-	tiles = found
+# The island and its stream, from the island seed alone (IslandGen.build_island): the same seed and the same protected places always give the same map. `cabin` is only the
+# first protected place's position in the usual call; the stream's spring is placed relative to the first entry of `protect`.
+static func generate(_cabin: Vector2 = Vector2(160, 73), seed_for_island: int = 7, protect: Array = []) -> void:
+	island_seed = seed_for_island
+	island_protect = protect.duplicate(true)
+	island = IslandGen.build_island(seed_for_island, {"protect": protect})
+	origin = island["origin"]
+	cols = int(island["cols"])
+	rows = int(island["rows"])
+	tiles = PackedByteArray()
+	tiles.resize(cols * rows)
+	for y in rows:
+		var row: PackedByteArray = island["tiles"][y]
+		for x in cols:
+			tiles[y * cols + x] = row[x]
 	creek_tiles.clear()
-	has_deep = false
-	for y in ROWS:
-		for x in COLS:
-			var k: int = tiles[y * COLS + x]
-			if k != LAND:
-				creek_tiles.append(Vector2i(x, y))
-			if k == DEEP:
-				has_deep = true
+	for c in island["stream"]:
+		creek_tiles.append(c)
+	boulder_cells.clear()
+	for b in island.get("boulders", []):
+		boulder_cells.append(b)
+	mine_entrance_cell = island.get("mine_entrance", Vector2i(-9999, -9999))
+	clay_cells.clear()
+	for cc in island.get("clay", []):
+		clay_cells.append(cc)
+	clay_want = int(island.get("clay_want", 0))
+	creek_report = "stream of %d cells from the spring at %s to the river mouth at %s" % [creek_tiles.size(), str(island["spring"][0]) if not (island["spring"] as Array).is_empty() else "-", str(island["mouth"])]
+	pier_cells.clear()
+	gangplank_cells.clear()
+	_gang_saved.clear()
+	dock_plan = {}
+	has_deep = true
 	active = true
 	_astar = null
-	if has_deep:
-		_build_astar()
-
-# One candidate layout: a centre line from the bottom edge to the right edge with sideways wobble, and every tile
-# whose centre is within the creek's radius of it is water (radius 1 = 2 tiles wide, a little more now and then).
-static func _carve(cfg: Resource, seed_value: int) -> PackedByteArray:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_value
-	var out := PackedByteArray()
-	out.resize(COLS * ROWS)
-	out.fill(LAND)
-	var start := Vector2(rng.randf_range(5.0, 12.0), ROWS + 1.0)
-	var end := Vector2(COLS + 1.0, rng.randf_range(5.0, 12.0))
-	var along: Vector2 = end - start
-	var side: Vector2 = Vector2(-along.y, along.x).normalized()
-	var waves: float = rng.randf_range(1.6, 2.6)
-	var ph1: float = rng.randf_range(0.0, TAU)
-	var ph2: float = rng.randf_range(0.0, TAU)
-	var ph3: float = rng.randf_range(0.0, TAU)
-	var r_min: float = cfg.creek_width_tiles * 0.5
-	var r_max: float = maxf(r_min, cfg.creek_max_width_tiles * 0.5 - 0.1)
-	var samples: int = 90
-	var pts: Array[Vector2] = []
-	var radii: Array[float] = []
-	for i in samples + 1:
-		var t: float = float(i) / samples
-		var wobble: float = (sin(TAU * waves * t + ph1) * 0.7 + sin(TAU * waves * 2.3 * t + ph2) * 0.3) * cfg.creek_meander_tiles
-		pts.append(start + along * t + side * wobble)
-		# a slowly changing width between the narrow and the wide value
-		radii.append(r_min + (r_max - r_min) * clampf(0.5 + 0.9 * sin(TAU * 1.7 * t + ph3), 0.0, 1.0))
-	for y in ROWS:
-		for x in COLS:
-			var centre := Vector2(x + 0.5, y + 0.5)
-			for i in pts.size():
-				if centre.distance_to(pts[i]) <= radii[i]:
-					out[y * COLS + x] = SHALLOW
-					break
-	return out
-
-# "" when the layout is good: one connected piece, edge to edge (bottom and right), every tile between
-# creek_cabin_min_tiles and creek_cabin_max_tiles from the cabin, a sensible size.
-static func _check(map: PackedByteArray, cabin: Vector2, cfg: Resource) -> String:
-	var list: Array[Vector2i] = []
-	for y in ROWS:
-		for x in COLS:
-			if map[y * COLS + x] != LAND:
-				list.append(Vector2i(x, y))
-	if list.size() < 28 or list.size() > 90:
-		return "%d tiles" % list.size()
-	var bottom: bool = false
-	var right: bool = false
-	var near: float = INF
-	var far: float = 0.0
-	for c in list:
-		bottom = bottom or c.y == ROWS - 1
-		right = right or c.x == COLS - 1
-		var d: float = (Vector2(c.x + 0.5, c.y + 0.5) * TILE).distance_to(cabin) / TILE
-		near = minf(near, d)
-		far = maxf(far, d)
-	if not bottom or not right:
-		return "does not reach both edges"
-	if near < cfg.creek_cabin_min_tiles or far > cfg.creek_cabin_max_tiles:
-		return "%.1f to %.1f tiles from the cabin" % [near, far]
-	# one connected piece
-	var seen: Dictionary = {list[0]: true}
-	var queue: Array[Vector2i] = [list[0]]
-	var head: int = 0
-	while head < queue.size():
-		var c: Vector2i = queue[head]
-		head += 1
-		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-			var n: Vector2i = c + d
-			if n.x >= 0 and n.y >= 0 and n.x < COLS and n.y < ROWS and map[n.y * COLS + n.x] != LAND and not seen.has(n):
-				seen[n] = true
-				queue.append(n)
-	if seen.size() != list.size():
-		return "not one piece"
-	return ""
+	_build_astar()
 
 static func clear() -> void:
 	tiles = PackedByteArray()
 	active = false
 	_astar = null
+	island = {}
+	pier_cells.clear()
+	dock_plan = {}
+
+static func _sub_cols() -> int:
+	return cols * TILE / SUB
+
+static func _sub_rows() -> int:
+	return rows * TILE / SUB
+
+static func origin_px() -> Vector2:
+	return Vector2(origin * TILE)
 
 static func _build_astar() -> void:
 	_astar = AStarGrid2D.new()
-	_astar.region = Rect2i(0, 0, COLS * TILE / SUB, ROWS * TILE / SUB)
+	_astar.region = Rect2i(0, 0, _sub_cols(), _sub_rows())
 	_astar.cell_size = Vector2(SUB, SUB)
 	_astar.offset = Vector2(SUB * 0.5, SUB * 0.5)
 	_astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
 	_astar.default_compute_heuristic = AStarGrid2D.HEURISTIC_OCTILE
 	_astar.default_estimate_heuristic = AStarGrid2D.HEURISTIC_OCTILE
 	_astar.update()
-	for sy in ROWS * TILE / SUB:
-		for sx in COLS * TILE / SUB:
-			if kind_at_tile(Vector2i(sx * SUB / TILE, sy * SUB / TILE)) == DEEP:
+	for sy in _sub_rows():
+		for sx in _sub_cols():
+			if blocks_kind(kind_at_tile(origin + Vector2i(sx * SUB / TILE, sy * SUB / TILE))):
 				_astar.set_point_solid(Vector2i(sx, sy), true)
 
 # --- Queries (the reusable ones: thirst can use them later) ------------------------------------------------------
@@ -177,22 +147,160 @@ static func tile_rect(cell: Vector2i) -> Rect2:
 	return Rect2(cell.x * TILE, cell.y * TILE, TILE, TILE)
 
 static func kind_at_tile(cell: Vector2i) -> int:
-	if not active or cell.x < 0 or cell.y < 0 or cell.x >= COLS or cell.y >= ROWS:
+	if not active:
 		return LAND
-	return tiles[cell.y * COLS + cell.x]
+	var x: int = cell.x - origin.x
+	var y: int = cell.y - origin.y
+	if x < 0 or y < 0 or x >= cols or y >= rows:
+		return DEEP
+	return tiles[y * cols + x]
 
-# Any water (deep or shallow).
+# The ocean (SEA and DEEP): nothing walks on it. (The creek is SHALLOW and walkable; the jetty is PIER and walkable.)
+static func blocks_kind(kind: int) -> bool:
+	return kind == DEEP or kind == SEA
+
+static func is_ocean(cell: Vector2i) -> bool:
+	return blocks_kind(kind_at_tile(cell))
+
+# Any water (the ocean, the creek, the jetty over it): nothing is built or put down on it.
 static func is_water(cell: Vector2i) -> bool:
 	return kind_at_tile(cell) != LAND
 
+# The stream and its pond (walkable shallow FRESH water).
 static func is_shallow(cell: Vector2i) -> bool:
 	return kind_at_tile(cell) == SHALLOW
 
+# FRESH water (the stream, the spring pond): what crops, the bucket and the dough may use.
+static func is_fresh(cell: Vector2i) -> bool:
+	return kind_at_tile(cell) == FRESH
+
+# SALT water (the ocean, shallow or deep): no use for crops or dough.
+static func is_salt(cell: Vector2i) -> bool:
+	var k: int = kind_at_tile(cell)
+	return k == SEA or k == DEEP
+
+# 0 no water (land, the jetty), 1 fresh, 2 salt (the same numbers as IslandGen's water_type layer).
+static func water_type(cell: Vector2i) -> int:
+	if is_fresh(cell):
+		return IslandGen.WATER_FRESH
+	if is_salt(cell):
+		return IslandGen.WATER_SALT
+	return IslandGen.WATER_NONE
+
+# THE ONE QUERY FOR "WHERE IS WATER I CAN USE": the nearest FRESH water cell a walker at `pos` can reach (by the distance to the cell's rectangle), or Vector2i(-9999, -9999) when there is
+# none. Every user of water (the player's bucket, the Farmer, the Cook, the dough) asks this, never nearest_water. A WELL, when there is one, plugs in HERE: it is one more source of
+# fresh water, so this function would also consider the wells' cells (and a well would answer for the colonists in the same way).
+static func find_fresh_water_near(pos: Vector2, max_distance_px: float = INF) -> Vector2i:
+	var none := Vector2i(-9999, -9999)
+	if not active:
+		return none
+	var ranked: Array = []
+	for c in creek_tiles:
+		if kind_at_tile(c) != FRESH:
+			continue
+		var d: float = distance_to_tile(pos, c)
+		if d <= max_distance_px:
+			ranked.append([d, c])
+	ranked.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	# (the nearest one a walker can get to: the fresh cells are walkable shallows, so this is almost always the first; the router says when one is cut off)
+	for i in mini(ranked.size(), 12):
+		var cell: Vector2i = ranked[i][1]
+		if _reachable(pos, tile_rect(cell).get_center()):
+			return cell
+	return none
+
+# Every use of water that was taken (a scoop into a bucket): how many, and the ones that came from a cell that is not fresh (there must be none: the bug-bash and the self-check look).
+static var water_uses: int = 0
+static var salt_uses: Array = []
+static func record_use(cell: Vector2i, who: String) -> void:
+	water_uses += 1
+	if not is_fresh(cell):
+		salt_uses.append("%s took water from the cell %s (type %d)" % [who, str(cell), water_type(cell)])
+
+# Is there a way on foot from `from` to `to` (the water router; true when it is not active)?
+static func _reachable(from: Vector2, to: Vector2) -> bool:
+	if not active or _astar == null:
+		return true
+	if line_clear(from, to, 2.0):
+		return true
+	var a: Vector2i = _nearest_free_sub(_sub_of(from))
+	var b: Vector2i = _nearest_free_sub(_sub_of(to))
+	return _astar.get_id_path(a, b).size() >= 2
+
+# "Deep" in the old sense, "water you cannot walk through": the ocean.
 static func is_deep(cell: Vector2i) -> bool:
-	return kind_at_tile(cell) == DEEP
+	return blocks_kind(kind_at_tile(cell))
 
 static func deep_at(pos: Vector2) -> bool:
-	return kind_at_tile(tile_of(pos)) == DEEP
+	return blocks_kind(kind_at_tile(tile_of(pos)))
+
+# Is the ocean within `r` cells (Chebyshev) of this cell (the cell itself too)?
+static func cell_near_ocean(cell: Vector2i, r: int = 1) -> bool:
+	for dy in range(-r, r + 1):
+		for dx in range(-r, r + 1):
+			if is_ocean(cell + Vector2i(dx, dy)):
+				return true
+	return false
+
+# Does this rectangle come within `cells` cells of the ocean?
+static func rect_near_ocean(rect: Rect2, cells: int = 1) -> bool:
+	if not active:
+		return false
+	var a: Vector2i = tile_of(rect.position) - Vector2i(cells, cells)
+	var b: Vector2i = tile_of(rect.end - Vector2(0.001, 0.001)) + Vector2i(cells, cells)
+	for y in range(a.y, b.y + 1):
+		for x in range(a.x, b.x + 1):
+			if is_ocean(Vector2i(x, y)):
+				return true
+	return false
+
+static func set_gangplank_cells(cells: Array[Vector2i]) -> void:
+	gangplank_cells = cells.duplicate()
+	_gang_saved.clear()
+
+# The gangplank is laid (its cells become PIER: walkable) or pulled in (they are the ocean again); the routing is rebuilt.
+static func set_gangplank(on: bool) -> void:
+	for c in gangplank_cells:
+		var x: int = c.x - origin.x
+		var y: int = c.y - origin.y
+		if x < 0 or y < 0 or x >= cols or y >= rows:
+			continue
+		var i: int = y * cols + x
+		if on:
+			if not _gang_saved.has(c):
+				_gang_saved[c] = tiles[i]
+			tiles[i] = PIER
+		elif _gang_saved.has(c):
+			tiles[i] = _gang_saved[c]
+			_gang_saved.erase(c)
+	_build_astar()
+
+# The jetty: these cells become PIER (walkable); the routing is rebuilt.
+static func set_pier(cells: Array[Vector2i]) -> void:
+	pier_cells = cells.duplicate()
+	for c in cells:
+		var x: int = c.x - origin.x
+		var y: int = c.y - origin.y
+		if x >= 0 and y >= 0 and x < cols and y < rows:
+			tiles[y * cols + x] = PIER
+	_build_astar()
+
+# The nearest ocean cell to a point (by the distance to the cell's rectangle); Vector2i(-9999, -9999) when there is none.
+static func nearest_ocean(pos: Vector2) -> Vector2i:
+	var best: Vector2i = Vector2i(-9999, -9999)
+	var best_d: float = INF
+	if not active:
+		return best
+	for y in rows:
+		for x in cols:
+			var cell := Vector2i(x, y) + origin
+			if not blocks_kind(kind_at_tile(cell)):
+				continue
+			var d: float = distance_to_tile(pos, cell)
+			if d < best_d:
+				best_d = d
+				best = cell
+	return best
 
 static func shallow_at(pos: Vector2) -> bool:
 	return kind_at_tile(tile_of(pos)) == SHALLOW
@@ -204,9 +312,9 @@ static func nearest_water(pos: Vector2, only_shallow: bool = false) -> Vector2i:
 	var best_d: float = INF
 	if not active:
 		return best
-	for y in ROWS:
-		for x in COLS:
-			var cell := Vector2i(x, y)
+	for y in rows:
+		for x in cols:
+			var cell := Vector2i(x, y) + origin
 			var kind: int = kind_at_tile(cell)
 			if kind == LAND or (only_shallow and kind != SHALLOW):
 				continue
@@ -249,7 +357,7 @@ static func rect_has_deep(rect: Rect2) -> bool:
 	var b: Vector2i = tile_of(rect.end - Vector2(0.001, 0.001))
 	for y in range(a.y, b.y + 1):
 		for x in range(a.x, b.x + 1):
-			if kind_at_tile(Vector2i(x, y)) == DEEP:
+			if blocks_kind(kind_at_tile(Vector2i(x, y))):
 				return true
 	return false
 
@@ -273,10 +381,11 @@ static func line_clear(a: Vector2, b: Vector2, margin: float = 4.0) -> bool:
 	return true
 
 static func _sub_of(pos: Vector2) -> Vector2i:
-	return Vector2i(clampi(floori(pos.x / SUB), 0, COLS * TILE / SUB - 1), clampi(floori(pos.y / SUB), 0, ROWS * TILE / SUB - 1))
+	var o: Vector2 = origin_px()
+	return Vector2i(clampi(floori((pos.x - o.x) / SUB), 0, _sub_cols() - 1), clampi(floori((pos.y - o.y) / SUB), 0, _sub_rows() - 1))
 
 static func _sub_centre(cell: Vector2i) -> Vector2:
-	return Vector2(cell.x * SUB + SUB * 0.5, cell.y * SUB + SUB * 0.5)
+	return origin_px() + Vector2(cell.x * SUB + SUB * 0.5, cell.y * SUB + SUB * 0.5)
 
 # The nearest cell that is not deep water (the cell itself when it is not).
 static func _nearest_free_sub(cell: Vector2i) -> Vector2i:
@@ -340,14 +449,14 @@ static func flood(start: Vector2, obstacles: Array[Rect2]) -> Dictionary:
 	var queue: Array[Vector2i] = [_sub_of(start)]
 	seen[queue[0]] = true
 	var head: int = 0
-	var cols: int = COLS * TILE / SUB
-	var rows: int = ROWS * TILE / SUB
+	var scols: int = _sub_cols()
+	var srows: int = _sub_rows()
 	while head < queue.size():
 		var c: Vector2i = queue[head]
 		head += 1
 		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 			var n: Vector2i = c + d
-			if n.x < 0 or n.y < 0 or n.x >= cols or n.y >= rows or seen.has(n):
+			if n.x < 0 or n.y < 0 or n.x >= scols or n.y >= srows or seen.has(n):
 				continue
 			var centre: Vector2 = _sub_centre(n)
 			if deep_at(centre):

@@ -3,7 +3,7 @@ extends RefCounted
 # Tiny pixel-style visual effects for work: one-shot particle bursts (a few 1-2 px specks, short-lived,
 # Nearest, no smoothing) and a small sideways shake. They follow real time, never the clock-speed multiplier.
 
-const PARTICLE_Z: int = 95
+const PARTICLE_Z: int = DrawLayers.OVERHEAD
 
 const LEAF: Array[Color] = [Color(0.36, 0.62, 0.26), Color(0.52, 0.78, 0.33), Color(0.28, 0.5, 0.22)]
 const CHIP: Array[Color] = [Color(0.78, 0.55, 0.3), Color(0.9, 0.72, 0.45), Color(0.55, 0.38, 0.2)]

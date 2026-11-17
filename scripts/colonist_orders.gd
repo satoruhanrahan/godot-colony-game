@@ -34,22 +34,27 @@ const DESCRIPTIONS: Dictionary = {
 }
 
 # The work roles (standing orders): what he does by himself while there is work for it, in this priority order (the order of `roles`).
-const ROLES: Array[StringName] = [&"lumberjack", &"sawyer", &"hauler", &"builder", &"farmer", &"cook"]
-const ROLE_NAMES: Dictionary = {&"lumberjack": "Lumberjack", &"sawyer": "Sawyer", &"hauler": "Hauler", &"builder": "Builder", &"farmer": "Farmer", &"cook": "Cook"}
+const ROLES: Array[StringName] = [&"lumberjack", &"sawyer", &"hauler", &"builder", &"farmer", &"cook", &"smith", &"miner"]
+const ROLE_NAMES: Dictionary = {&"lumberjack": "Lumberjack", &"sawyer": "Sawyer", &"hauler": "Hauler", &"builder": "Builder", &"farmer": "Farmer", &"cook": "Cook", &"smith": "Smith", &"miner": "Miner"}
 const ROLE_DESCRIPTIONS: Dictionary = {
 	&"lumberjack": "Fells and trims trees nearby, drags the logs to the saw or Storage.",
 	&"sawyer": "Takes logs to the pit saw, saws them into planks and stacks them.",
-	&"hauler": "Carries loose logs, planks and food to Storage and crates.",
+	&"hauler": "Carries loose logs, planks and food to Storage and crates, and the ore and stone lying in the mine.",
 	&"builder": "Brings materials to blueprints and hammers them.",
 	&"farmer": "Works the farm zones: harvests, waters, sows and tills.",
 	&"cook": "Grinds wheat, makes dough, bakes flatbread until there is enough.",
+	&"smith": "Mends the worn tools at the forge and makes the tools on its queue.",
+	&"miner": "Digs the cells marked in the mine, sets torches in long tunnels and carries the ore and stone out.",
 }
 # The designated tasks (specific, one-off orders; see designation_mode.gd). Each task is a dictionary:
 #   {"type": &"chop", "trees": [tree nodes], "done": 0}      {"type": &"saw", "saw": pit saw node, "done": 0}
 #   {"type": &"haul", "zone": Rect2, "done": 0}               {"type": &"build", "blueprints": [blueprint nodes], "done": 0}
-# ("farm" is a designation too, but its zones belong to the field, not to one colonist: they live in the PlotManager, see plot_manager.gd.)
-const TASK_TYPES: Array[StringName] = [&"chop", &"saw", &"haul", &"build", &"farm"]
-const TASK_NAMES: Dictionary = {&"chop": "Chop these trees", &"saw": "Saw logs into planks", &"haul": "Haul to storage", &"build": "Build these", &"farm": "Farm zone"}
+#   {"type": &"quarry", "boulders": [boulder nodes], "done": 0}   (the QUARRYMAN task: any colonist can have it, "Anyone" too; it is not a role)
+#   {"type": &"dig", "done": 0}                                  (the DIG ORDER: any colonist can have it, "Anyone" too; the cells are the mine's marks, not in the task; it ends when no mark is left)
+# ("farm" is a designation too, but its zones belong to the field, not to one colonist: they live in the PlotManager, see plot_manager.gd. The dig MARKS are cells of the mine and
+# belong to the mine, MineInterior.marks; the Miner role digs them by himself, and the dig order sends any other colonist to dig them.)
+const TASK_TYPES: Array[StringName] = [&"chop", &"saw", &"haul", &"build", &"quarry", &"farm", &"dig"]
+const TASK_NAMES: Dictionary = {&"chop": "Chop these trees", &"saw": "Saw logs into planks", &"haul": "Haul to storage", &"build": "Build these", &"quarry": "Quarry these boulders", &"farm": "Farm zone", &"dig": "Dig these cells"}
 
 var stance: Stance = Stance.FREE
 var post: Vector2 = Vector2.INF
@@ -97,6 +102,11 @@ func ensure_task(type: StringName) -> Dictionary:
 			t = {"type": type, "zone": Rect2(), "done": 0}
 		&"build":
 			t = {"type": type, "blueprints": [], "done": 0}
+		&"quarry":
+			t = {"type": type, "boulders": [], "done": 0}
+		&"dig":
+			# (the ORDER to dig the cells marked in the mine: it holds no cells itself, they belong to the mine; see MineJobs.give_order)
+			t = {"type": type, "done": 0}
 	tasks.append(t)
 	return t
 
@@ -113,6 +123,12 @@ func tasks_text() -> String:
 				parts.append("haul a zone")
 			&"build":
 				parts.append("%d blueprints to build" % t["blueprints"].size())
+			&"quarry":
+				parts.append("%d boulders to quarry" % t["boulders"].size())
+			&"dig":
+				var room: MineInterior = MineInterior.instance
+				var n: int = room.marks_count() if room != null and is_instance_valid(room) else 0
+				parts.append("dig the %d marked cell%s" % [n, "" if n == 1 else "s"])
 	return ", ".join(parts)
 
 # "Clear all orders": tasks and roles go (the stance stays).

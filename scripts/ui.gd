@@ -84,6 +84,18 @@ func _ready() -> void:
 func is_paused() -> bool:
 	return pause_menu != null and pause_menu.paused
 
+# THE PAUSE: the game is stopped (get_tree().paused, the world's sounds held) while the pause menu is up OR a letter is being read (LetterPanel sets reading_letter). The two
+# can be up together: closing one leaves the other still pausing; the game runs again only when neither is. The UI itself (this node, the pause menu, the letter panel, the
+# buttons and their sounds on the UI bus) keeps running while paused.
+var reading_letter: bool = false
+
+func update_pause() -> void:
+	var menu: bool = pause_menu != null and pause_menu.paused
+	var want: bool = menu or reading_letter
+	if get_tree().paused != want:
+		get_tree().paused = want
+	AudioManager.hold(want)
+
 func pause_menu_close() -> void:
 	if pause_menu != null and pause_menu.paused:
 		pause_menu.resume()

@@ -43,7 +43,17 @@ var cards: Array[Dictionary] = []
 
 func setup(build_mode: Node2D) -> void:
 	mode = build_mode
+	_compute_categories()
+	_current = _categories[0] if not _categories.is_empty() else ""
+	_build()
+	Ui.ui_changed.connect(_on_ui_changed)
+
+# The tabs: the categories of the buildings that are not hidden (a hidden one is absent, and a tab with only hidden ones is absent too).
+func _compute_categories() -> void:
+	_categories.clear()
 	for type in mode.building_types:
+		if mode.is_hidden(type):
+			continue
 		var category: String = type.category if type.category != "" else "Other"
 		if not _categories.has(category):
 			_categories.append(category)
@@ -51,9 +61,14 @@ func setup(build_mode: Node2D) -> void:
 		var ia: int = CATEGORY_ORDER.find(a)
 		var ib: int = CATEGORY_ORDER.find(b)
 		return (ia if ia >= 0 else 99) < (ib if ib >= 0 else 99))
-	_current = _categories[0] if not _categories.is_empty() else ""
+
+# A star was unlocked or locked: the cards and tabs are made again.
+func rebuild() -> void:
+	_compute_categories()
+	if not _categories.has(_current):
+		_current = _categories[0] if not _categories.is_empty() else ""
 	_build()
-	Ui.ui_changed.connect(_on_ui_changed)
+	set_open(_open, false)
 
 func close_ui() -> void:
 	if Ui.ui_changed.is_connected(_on_ui_changed):
@@ -142,7 +157,11 @@ func _build() -> void:
 	_hint.add_theme_font_size_override("font_size", Ui.font_size("small"))
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint.text = "Scroll or press 1-%d to choose, click to place, Esc to close" % mode.building_types.size()
+	var shown_count: int = 0
+	for t in mode.building_types:
+		if not mode.is_hidden(t):
+			shown_count += 1
+	_hint.text = "Scroll or press 1-%d to choose, click to place, Esc to close" % mini(9, shown_count)
 	column.add_child(_hint)
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", Ui.px(2))
@@ -183,7 +202,8 @@ func _build() -> void:
 	_scroll.add_child(_cards_box)
 	_panel.gui_input.connect(_on_wheel_input.bind(false))
 	for i in mode.building_types.size():
-		_make_card(i, mode.building_types[i])
+		if not mode.is_hidden(mode.building_types[i]):
+			_make_card(i, mode.building_types[i])
 	_apply_category()
 	refresh()
 
@@ -271,6 +291,14 @@ func _make_card(index: int, type: BuildingType) -> void:
 	key_label.theme_type_variation = &"BrassLabel"
 	key_label.add_theme_font_size_override("font_size", Ui.font_size("small"))
 	name_row.add_child(key_label)
+	# a small "New" while something that has just been unlocked has not been looked at yet (looked at = the mouse over its card, or chosen)
+	var new_label := Label.new()
+	new_label.text = "New"
+	new_label.theme_type_variation = &"BrassLabel"
+	new_label.add_theme_font_size_override("font_size", Ui.font_size("small"))
+	new_label.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35))
+	new_label.visible = Unlocks.is_new("build:%s" % type.type_name)
+	name_row.add_child(new_label)
 	# a small lock while the building is still locked
 	if ResourceLoader.exists("res://ui/icon_lock.png"):
 		lock_icon.texture = load("res://ui/icon_lock.png")
@@ -327,7 +355,7 @@ func _make_card(index: int, type: BuildingType) -> void:
 	card.mouse_exited.connect(_on_card_hover.bind(index, false))
 	card.gui_input.connect(_on_card_input.bind(index))
 	cards.append({"index": index, "type": type, "category": type.category if type.category != "" else "Other", "wrap": wrap, "card": card,
-		"glow": glow, "slot": slot, "desc": desc, "name_label": name_label, "badge": badge, "reason": "", "lock": lock_icon})
+		"glow": glow, "slot": slot, "desc": desc, "name_label": name_label, "badge": badge, "reason": "", "lock": lock_icon, "new": new_label})
 
 func _badge_text(type: BuildingType) -> String:
 	if type.indoor_only:
@@ -534,6 +562,11 @@ func refresh() -> void:
 		card["lock"].visible = mode.is_unlock_locked(type)
 		var selected: bool = card["index"] == mode.type_index
 		var hovered: bool = card["index"] == _hover
+		# (the "New" marker goes once the card has been looked at)
+		var mark: String = "build:%s" % type.type_name
+		if card["new"].visible and (hovered or selected):
+			Unlocks.seen(mark)
+		card["new"].visible = Unlocks.is_new(mark)
 		card["slot"].theme_type_variation = &"SlotPanelSelected" if selected else &"SlotPanel"
 		card["card"].modulate = Color(0.55, 0.52, 0.48, 0.95) if reason != "" else (Color(1.12, 1.08, 1.0) if hovered else Color.WHITE)
 		var glow: Panel = card["glow"]

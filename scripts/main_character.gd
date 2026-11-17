@@ -52,7 +52,7 @@ const HAMMER_STRIKE_FRAME: int = CharacterAnimator.HAMMER_STRIKE_FRAME
 # of him (and the spot is free), otherwise in front of him.
 @export var drop_reach: float = 48.0
 # When his hands are full, picking up another item (a tool, a plank, the blade or a log) puts down
-# what he holds at his feet first and takes the new one. Off: "Your hands are full".
+# what he holds at his feet first and takes the new one. Off: "Hands full" (a tool in his hands is always put away or down, see THE ONE RULE).
 @export var swap_on_pickup: bool = true
 # Carrying a bundle of grass or hay: his speed is this share of normal (times his efficiency).
 @export var hay_speed_multiplier: float = 0.9
@@ -178,6 +178,9 @@ var _unheld_scoops: int = 0
 # The state (flour, water, dough) of the dough board he holds (held_tool == &"dough_board"); a board put down keeps it.
 var held_board: Dictionary = {}
 var _unheld_board: Dictionary = {}
+# The message for trying to scoop sea water, said once (and again only after he has stopped trying for a moment).
+const SALT_TEXT: String = "Salt water, no use for crops or dough."
+var _salt_said_until: int = 0
 # Real time (msec) before which he cannot scoop again (one scoop takes bucket_scoop_seconds at normal energy).
 var _scoop_ready_at: int = 0
 # The same for pouring a scoop (onto a plot or the dough board): bucket_pour_seconds at normal energy.
@@ -255,10 +258,13 @@ func _ready() -> void:
 	animator = CharacterAnimator.new(sprite, base_offset)
 	animator.config = self
 	SleepVisual.ensure(sprite, "res://sprites/main_character_asleep.png")
+	# (the Smith's picture, the quarrying and mining ones and the pickaxe carry, from their art files when the frames do not have them: in memory only)
+	CharacterAnimator.ensure_extra_art(sprite.sprite_frames)
 	dragger = LogDragger.new(self, sprite)
 	hands.dragger = dragger
 	sprite.frame_changed.connect(_on_frame_changed)
 	sprite.animation_finished.connect(_on_animation_finished)
+	sprite.animation_looped.connect(_on_action_looped)
 	sprite.play(_idle_anim())
 	rest = RestMeter.new()
 	# His awake drain: faster while he works (a swing, or sawing), a little faster while he carries.
@@ -325,7 +331,8 @@ func is_chopping_session() -> bool:
 # is tired (their frame rates are not changed, only the playback speed), and at full speed again the
 # moment he is rested or asleep.
 func _process(_delta: float) -> void:
-	rest.sync_animation(sprite)
+	if not animator.in_work:
+		rest.sync_animation(sprite)
 	# A bundle in his hands keeps ageing (green, then hay-coloured: only the look).
 	if held_tool == &"bundle":
 		var clock: Node = _game_clock()
@@ -333,6 +340,7 @@ func _process(_delta: float) -> void:
 			held_bundle_age += clock.clock_delta
 
 func _physics_process(delta: float) -> void:
+	_tick_action()
 	if dead:
 		velocity = Vector2.ZERO
 		return
@@ -386,6 +394,12 @@ func _physics_process(delta: float) -> void:
 		_inside_grace = maxf(0.0, _inside_grace - delta)
 		if _inside_grace <= 0.0 and inside_building.get_interior().in_exit(position):
 			request_leave()
+	elif inside_building == null and not transitioning and (state == State.FREE or state == State.WALKING_TO):
+		# Walking into the mine's doorway goes below (the same transition as a building's door)
+		for entrance in get_tree().get_nodes_in_group("mine_entrances"):
+			if entrance.in_doorway(position):
+				request_enter(entrance)
+				break
 
 # The rectangle items may be put down in: the floor of the room he is in, or the map.
 func _items_rect() -> Rect2:
@@ -398,9 +412,17 @@ func _clamp_to_map() -> void:
 		# In a room the walls keep him on the floor (and the door gap leads out).
 		position = inside_building.get_interior().clamp_walk(position)
 		return
-	var lo: Vector2 = map_rect.position + Vector2(edge_margin, edge_margin * 2.0)
-	var hi: Vector2 = map_rect.end - Vector2(edge_margin, 0.0)
+	var bounds: Rect2 = walk_bounds()
+	var lo: Vector2 = bounds.position + Vector2(edge_margin, edge_margin * 2.0)
+	var hi: Vector2 = bounds.end - Vector2(edge_margin, 0.0)
 	position = position.clamp(lo, hi)
+
+# Where he may stand: the whole island map (its ocean ring included: the ocean's own collision keeps him on the land, the boardwalk and the creek), not just the old 20 x 20
+# cell square, which would stop him short of the boardwalk that runs out over the sea.
+func walk_bounds() -> Rect2:
+	if WaterMap.active and WaterMap.cols > 0:
+		return Rect2(Vector2(WaterMap.origin) * float(WaterMap.TILE), Vector2(WaterMap.cols, WaterMap.rows) * float(WaterMap.TILE))
+	return map_rect
 
 # The walk / idle animation for what he holds: a plank, a saw blade or a tool in his arms has its
 # own (dragging a log keeps the normal walk). Chop, dig and hammer play their own animations,
@@ -442,6 +464,10 @@ func _current_speed() -> float:
 func hands_occupied() -> bool:
 	return hands.is_holding()
 
+# A torch taken off the mine wall or floor is in his hands (the torch item).
+func take_torch_item() -> void:
+	_slot_take(&"torch", 1)
+
 # For tests: whatever is in his hands is replaced by `kind` (&"" for nothing), planks, or the blade, without putting the old thing down.
 func debug_hold(kind: StringName) -> void:
 	hands.clear()
@@ -472,6 +498,50 @@ func _slot_take(kind: StringName, amount: int) -> void:
 	hands.kind = kind
 	hands.amount = amount
 	hands.as_tool = false
+	# (a new thing in the hands is new; a tool that wears sets its own durability right after: take_tool, take_item, toolbox_take)
+	hands.durability = -1
+
+# --- Tool wear (tool_wear.gd) -------------------------------------------------------------------------------------------------------------------
+
+# How worn what he holds is (-1 for a thing that does not wear; a tool that never recorded a value is new).
+func held_durability() -> int:
+	var k: StringName = held_tool if held_tool != &"" else (CharacterHands.BLADE if carrying_blade else &"")
+	return ToolWear.norm(k, hands.durability) if k != &"" else -1
+
+# What he holds, with its condition for a tool that wears: "Axe 63%".
+func held_label() -> String:
+	var k: StringName = held_tool
+	if k == &"":
+		return ""
+	var base: String = Items.name_of(k) if Items.is_item(k) else ToolWear.capital(k)
+	return ToolWear.label(k, base, hands.durability)
+
+var _worn_said_at: Dictionary = {}
+
+# One ACTION TICK of the work he is doing (a strike of the axe, a hit of the hammer, a dig, a press of the hoe, a cut of the sickle, a scoop): the tool in his hands loses
+# one unit. At the repair line he is told once ("Axe needs repair").
+func wear_held(action: StringName, ticks: int = 1) -> void:
+	var kind: StringName = ToolWear.tool_of_action(action)
+	if kind == &"" or held_tool != kind or not ToolWear.tracks(kind):
+		return
+	var before: int = ToolWear.norm(kind, hands.durability)
+	hands.durability = ToolWear.worn(kind, hands.durability, ticks)
+	if ToolWear.needs_repair(kind, hands.durability) and not ToolWear.needs_repair(kind, before) and interaction != null:
+		# (said once, when it crosses the line: the pickaxe says it is wearing out, the other tools that they need repair)
+		interaction.show_message("Pickaxe is wearing out" if kind == &"pickaxe" else "%s needs repair" % ToolWear.capital(kind))
+
+# "" when the tool in his hands can still be used for this work; "The axe is worn out" (said once in a few seconds) for a tool at 0 %. The pickaxe says where to mend it. The
+# presses that follow within those seconds are refused too, but silently (a single space: the HUD shows nothing for it, so the message stays up).
+func worn_out_block(kind: StringName) -> String:
+	if held_tool != kind or not ToolWear.is_worn_out(kind, hands.durability):
+		return ""
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms < int(_worn_said_at.get(kind, 0)):
+		return " "
+	_worn_said_at[kind] = now_ms + 4000
+	if kind == &"pickaxe":
+		return "The pickaxe is worn out. Repair it at the Forge."
+	return "The %s is worn out" % ToolWear.plain_name(kind)
 
 # While the first pit saw is not built (opening mode) the 2 planks and the blade are kept for
 # it: no planks to other blueprints or the Storage.
@@ -485,6 +555,9 @@ func hands_full() -> bool:
 	return dragger.is_dragging()
 
 func _move_freely(dir: Vector2) -> void:
+	# (a farm / kitchen action picture ends when he walks off; standing still it plays on until its cycle is done, see _tick_action)
+	if animator.in_work and dir != Vector2.ZERO:
+		_end_action()
 	velocity = dir * _current_speed()
 	var before: Vector2 = position
 	move_and_slide()
@@ -494,7 +567,7 @@ func _move_freely(dir: Vector2) -> void:
 			sprite.play(_walk_anim())
 		if dir.x != 0.0:
 			sprite.flip_h = dir.x < 0.0
-	elif sprite.animation != _idle_anim():
+	elif sprite.animation != _idle_anim() and not animator.in_work:
 		sprite.play(_idle_anim())
 
 # Walks himself along `waypoints` (his own movement keys cancel it).
@@ -603,7 +676,7 @@ func tool_check(tool: StringName, verb: String) -> String:
 	if not tools_required():
 		return "Press E to drop the log" if hands_full() else ""
 	if held_tool == tool:
-		return ""
+		return worn_out_block(tool)
 	if hands_occupied():
 		return "Put it down and pick up the %s" % tool
 	return "Pick up the %s to %s" % [tool, verb]
@@ -851,6 +924,8 @@ func _report_work(target, done: int, total: int, tool: StringName, finished: boo
 	# What he sees and hears for the hit (the bars are off by default).
 	WorkFeedback.hit(get_tree(), work_kind, target, done, total, finished)
 	_note_work(work_kind, target)
+	# ONE ACTION TICK of wear: every strike of the axe, hit of the hammer and dig of the shovel
+	wear_held(work_kind)
 
 func _on_animation_finished() -> void:
 	if state != State.CHOPPING or (sprite.animation != &"chop" and sprite.animation != &"dig" and sprite.animation != &"hammer" and sprite.animation != &"pull"):
@@ -926,6 +1001,100 @@ func _finish_order() -> void:
 	state = State.FREE
 	sprite.play(_idle_anim())
 
+# --- THE ONE RULE FOR PICKING UP (heavy items, the rope drag, the toolbox carry, every item) -----------------------------------------------------------------------------------
+# Holding a TOOL (hammer, shovel, axe, hoe, sickle, fire starter, pickaxe) never stops him: pressing E at anything he can pick up first gets the tool out of his hands, then takes
+# the thing. With a toolbox within toolbox_reach_cells (6) cells the tool goes INTO the box ("Pickaxe put away"); otherwise it is SET DOWN on the nearest free ground beside him
+# ("Set down the pickaxe"), never on a doorstep, the boardwalk or the landing, as an ordinary item with its durability (it can be picked up again, or a colonist's job can take it,
+# or the Hauler returns it to the toolbox when idle). What is not a tool - a heavy item (log, large stone), planks, the saw blade, wheat, a bucket, a basket - is never put away by
+# itself: for a HEAVY pickup (the rope) it says "Hands full"; an ordinary pickup swaps as it always did (swap_on_pickup) or says "Hands full" when that is switched off.
+const HAND_TOOLS: Array[StringName] = [&"hammer", &"shovel", &"axe", &"hoe", &"sickle", &"fire_starter", &"pickaxe", &"torch"]
+const HANDS_FULL: String = "Hands full"
+@export var toolbox_reach_cells: float = 6.0
+
+# A tool in his hands (and nothing else): the one thing the rule puts away or down by itself.
+func holding_hand_tool() -> bool:
+	return held_tool != &"" and HAND_TOOLS.has(held_tool) and not dragger.is_dragging() and carrying_planks <= 0 and not carrying_blade and carrying_together == null
+
+# "" when pressing E at a pickup can go ahead (hands free, a tool the rule will take care of, or a swap); else why not. No side effects (the chooser asks it).
+func pickup_block(allow_swap: bool) -> String:
+	if not hands_occupied() or holding_hand_tool():
+		return ""
+	if allow_swap and swap_on_pickup and carrying_together == null:
+		return ""
+	return HANDS_FULL
+
+# The rule, done: gets his hands ready for a pickup. "" = go ahead (the tool is in the box or on the ground, the message said); else the refusal ("Hands full").
+func prepare_pickup(allow_swap: bool) -> String:
+	var block: String = pickup_block(allow_swap)
+	if block != "":
+		return block
+	if holding_hand_tool():
+		_put_tool_away_or_down()
+	return ""
+
+func _tool_name(kind: StringName) -> String:
+	return Items.name_of(kind) if Items.is_item(kind) else ToolWear.capital(kind)
+
+# The nearest toolbox (not being carried) within toolbox_reach_cells of him that takes this tool, or null.
+func toolbox_for_tool(kind: StringName) -> Node2D:
+	var best: Node2D = null
+	var best_d: float = toolbox_reach_cells * 32.0
+	for box in get_tree().get_nodes_in_group("toolboxes"):
+		if box.is_carried() or not box.accepts_kind(kind) or not box.has_room(kind):
+			continue
+		var d: float = position.distance_to(box.global_position)
+		if d <= best_d:
+			best_d = d
+			best = box
+	return best
+
+func _put_tool_away_or_down() -> void:
+	var kind: StringName = held_tool
+	var label: String = _tool_name(kind)
+	var box: Node2D = toolbox_for_tool(kind)
+	if box != null:
+		var put_kind: StringName = _unhold()
+		box.add_item(put_kind, 0, _unheld_dur)
+		AudioManager.play("drop", box.global_position)
+		_say("%s put away" % label)
+		return
+	var tool_kind: StringName = _unhold()
+	_place_item(tool_kind, _tool_set_down_spot())
+	AudioManager.play("drop", position, 1.0)
+	_say("Set down the %s" % label.to_lower())
+
+# The nearest free ground beside him for a tool: his facing side first, never within reach of a door, on the boardwalk or the gangplank, or at the landing.
+func _tool_set_down_spot() -> Vector2:
+	var side: float = -1.0 if sprite.flip_h else 1.0
+	var offsets: Array[Vector2] = [Vector2(14.0 * side, 4.0), Vector2(-14.0 * side, 4.0), Vector2(0.0, 14.0), Vector2(26.0 * side, 0.0), Vector2(-26.0 * side, 0.0), Vector2(0.0, -10.0), Vector2(30.0 * side, 14.0), Vector2(-30.0 * side, 14.0), Vector2(40.0 * side, 6.0), Vector2(-40.0 * side, 6.0)]
+	var GP = load("res://scripts/ground_placement.gd")
+	for o in offsets:
+		var spot: Vector2 = GP.find_free_ground_near(get_tree(), position + o, Vector2(14, 10), _items_rect(), 24.0)
+		if spot != Vector2.INF and not _in_the_way(spot):
+			return spot
+	return PlankPiles.free_spot(get_tree(), position + Vector2(14.0 * side, 4.0), _items_rect(), position)
+
+# A spot where a tool lying would block: a door (houses, the Storage's), the boardwalk and the gangplank, the landing.
+func _in_the_way(spot: Vector2) -> bool:
+	if WaterMap.active and not load("res://scripts/building_interior.gd").is_interior_point(spot) and WaterMap.kind_at_tile(WaterMap.tile_of(spot)) != WaterMap.LAND:
+		return true
+	if inside_building is MineEntrance and not inside_building.get_interior().is_floor_at(spot):
+		return true
+	for b in get_tree().get_nodes_in_group("buildings"):
+		if b.state == b.State.BUILT and b.capacity > 0 and b.door_position().distance_to(spot) < 30.0:
+			return true
+	for st in get_tree().get_nodes_in_group("storages"):
+		if (st.global_position + load("res://scripts/logistics.gd").STORAGE_STOP_OFFSET).distance_to(spot) < 30.0:
+			return true
+	var sm: Node = get_tree().get_first_node_in_group("ship_manager")
+	if sm != null and sm.board_point() != Vector2.ZERO and sm.board_point().distance_to(spot) < 30.0:
+		return true
+	return false
+
+func _say(text: String) -> void:
+	if interaction != null:
+		interaction.show_message(text)
+
 # --- Dragging logs --------------------------------------------------------------------
 
 # E on a ready log: walk up to its nearest end, then tie on and drag.
@@ -952,6 +1121,56 @@ func _attach_log_now() -> void:
 	sprite.flip_h = dragger.pickup_away < 0.0
 	sprite.play(_idle_anim())
 
+# --- Large stones (large_stone.gd): dragged on the same rope as a log, one thing at a time, never through a door ----------------------------------------------------------------
+
+func dragging_stone() -> bool:
+	return dragger.heavy_kind() == &"large_stone"
+
+# He drags a LOG (as opposed to a large stone: the two are different items that share the drag, heavy_item.gd).
+func dragging_log() -> bool:
+	return dragger.heavy_kind() == &"log"
+
+# E at a lying large stone with empty hands: the rope goes on and he drags it.
+func take_stone(stone) -> String:
+	if stone.is_claimed():
+		return "Someone is dragging it."
+	var blocked: String = prepare_pickup(false)
+	if blocked != "":
+		return blocked
+	dragger.pickup_point(stone, log_pickup_offset)
+	dragger.attach(stone)
+	# (claimed for him while he drags it: no Hauler or Builder takes it from the rope)
+	stone.set_meta(&"claimed_by", self)
+	drag_tree = null
+	sprite.flip_h = dragger.pickup_away < 0.0
+	AudioManager.play("pickup", position)
+	return ""
+
+# E at a blueprint that needs one: the stone is used up.
+func deliver_stone(b) -> String:
+	if not dragging_stone():
+		return "A blueprint takes only what it lists: this is a %s." % HeavyItem.name_of(dragger.heavy_kind()).to_lower() if dragger.is_dragging() else ""
+	if b.material_missing(&"large_stone") <= 0 or not b.add_material(&"large_stone"):
+		return "It needs no more large stones."
+	dragger.release()
+	AudioManager.play("stone_place", b.global_position)
+	return ""
+
+# E at a Storage with a large stone: it is stood in the Storage's yard (never in the logs' stock).
+func store_stone_in(storage) -> String:
+	if not dragging_stone():
+		return ""
+	var spot: Vector2 = load("res://scripts/logistics.gd").stone_yard_spot(get_tree(), storage.global_position)
+	if spot == Vector2.INF:
+		return "There is no room in the yard."
+	var stone: Node2D = dragger.drop()
+	stone.position = spot
+	stone.rotation = 0.0
+	stone.in_yard = true
+	stone.set_meta(&"claimed_by", null)
+	AudioManager.play("stone_place", spot)
+	return ""
+
 # E away from the pit saw: put the log down where it is and let the Hauler have it again.
 func drop_log() -> void:
 	if not dragger.is_dragging():
@@ -959,11 +1178,14 @@ func drop_log() -> void:
 	var trunk: Sprite2D = dragger.drop()
 	if drag_tree != null:
 		drag_tree.return_log(trunk)
+	elif trunk != null and trunk.is_in_group("large_stones"):
+		# (a large stone lies where it is put down and may be taken again)
+		trunk.set_meta(&"claimed_by", null)
 	drag_tree = null
 
 # E at a Storage with a log: it goes into the stock.
 func store_log_in(storage) -> bool:
-	if not dragger.is_dragging() or not storage.add_log():
+	if not dragging_log() or not storage.add_log():
 		return false
 	dragger.release()
 	if drag_tree != null:
@@ -975,7 +1197,7 @@ func store_log_in(storage) -> bool:
 # One plank at a time (carry_capacity).
 
 func can_take_plank() -> bool:
-	return carrying_planks < carry_capacity and (carrying_planks > 0 or swap_on_pickup or not hands_occupied())
+	return carrying_planks < carry_capacity and (carrying_planks > 0 or swap_on_pickup or not hands_occupied() or holding_hand_tool())
 
 # E at a pile on the ground, the Sawmill's output or a Storage: takes one plank. A pile's
 # planks that the Hauler has claimed are not available.
@@ -991,7 +1213,9 @@ func take_plank_from(src) -> bool:
 		src.planks_ready -= 1
 		got = true
 	if got:
-		# His hands were full of something else (swap_on_pickup): that goes down at his feet.
+		# A tool in his hands goes away first (the one rule); anything else that was in them (swap_on_pickup) goes down at his feet.
+		if carrying_planks <= 0 and holding_hand_tool():
+			_put_tool_away_or_down()
 		var old: StringName = &"" if carrying_planks > 0 else _unhold()
 		carrying_planks += 1
 		_place_item(old, position)
@@ -1038,10 +1262,10 @@ func _drop_near(mouse_world, item: StringName = &"") -> Vector2:
 			return mouse_world
 	return front
 
-# What he holds as a name: &"plank", &"blade", &"hammer", &"shovel", &"axe", &"log" or &"".
+# What he holds as a name: &"plank", &"blade", &"hammer", &"shovel", &"axe", &"log", &"large_stone" or &"". A dragged thing is named by its own id (heavy_item.gd).
 func held_item() -> StringName:
 	if dragger.is_dragging():
-		return &"log"
+		return dragger.heavy_kind()
 	if carrying_planks > 0:
 		return &"plank"
 	if carrying_blade:
@@ -1050,13 +1274,18 @@ func held_item() -> StringName:
 
 # Takes what he holds out of his hands and says what it was. A log stays lying where it trailed
 # (the Hauler may have it again); everything else must be put on the ground with _place_item.
+var _unheld_dur: int = -1
+
 func _unhold() -> StringName:
 	if dragger.is_dragging():
+		var dragged: StringName = dragger.heavy_kind()
 		drop_log()
-		return &"log"
+		return dragged
 	if carrying_planks > 0:
 		carrying_planks -= 1
 		return &"plank"
+	# (how worn it is goes with it: _place_item / the toolbox / a table put it back with that)
+	_unheld_dur = hands.durability
 	if carrying_blade:
 		carrying_blade = false
 		return &"blade"
@@ -1083,7 +1312,7 @@ func _unhold() -> StringName:
 # a building, tree or other solid, nor on another item); last resort at his feet. Nothing is lost.
 func _place_item(item: StringName, near: Vector2) -> void:
 	match item:
-		&"", &"log", &"berry":
+		&"", &"log", &"large_stone", &"berry":
 			# (A berry that is put down or swapped out just disappears: berries live on bushes, in baskets, or as the
 			# one in his hand.)
 			return
@@ -1092,7 +1321,8 @@ func _place_item(item: StringName, near: Vector2) -> void:
 		&"bundle":
 			PlankPiles.put_bundle(get_tree(), get_parent(), near, pile_merge_radius, _items_rect(), position, _unheld_age)
 		&"blade":
-			PlankPiles.spawn_blade(get_parent(), PlankPiles.free_spot(get_tree(), near, _items_rect(), position))
+			var dropped_blade = PlankPiles.spawn_blade(get_parent(), PlankPiles.free_spot(get_tree(), near, _items_rect(), position))
+			dropped_blade.durability = _unheld_dur
 		&"basket":
 			var dropped: Node2D = (load("res://scenes/Basket.tscn") as PackedScene).instantiate()
 			dropped.position = PlankPiles.free_spot(get_tree(), near, _items_rect(), position)
@@ -1104,9 +1334,9 @@ func _place_item(item: StringName, near: Vector2) -> void:
 		_:
 			if Items.is_item(item):
 				# An item of the food chain (or a new tool); a seed bag keeps its seeds.
-				Items.spawn(item, get_parent(), PlankPiles.free_spot(get_tree(), near, _items_rect(), position), _unheld_seeds if item == &"seed_bag" else (_unheld_scoops if item == &"bucket" else 0))
+				Items.spawn(item, get_parent(), PlankPiles.free_spot(get_tree(), near, _items_rect(), position), _unheld_seeds if item == &"seed_bag" else (_unheld_scoops if item == &"bucket" else 0), _unheld_dur)
 			else:
-				PlankPiles.spawn_tool(item, get_parent(), PlankPiles.free_spot(get_tree(), near, _items_rect(), position))
+				PlankPiles.spawn_tool(item, get_parent(), PlankPiles.free_spot(get_tree(), near, _items_rect(), position), _unheld_dur)
 
 # Q / right-click: puts down whatever he holds (the log stays where it trails). Not while sawing,
 # nor a tool in the middle of a swing. Returns whether anything was put down.
@@ -1161,13 +1391,34 @@ func _enter_sequence(house) -> void:
 	inside_building = house
 	position = room.door_world()
 	_inside_grace = 0.8
-	var camera: Node = get_parent().get_node_or_null("Camera2D")
-	if camera != null:
-		camera.fixed_position = room.camera_position()
 	room.player_entered()
+	_snap_camera()
 	AudioManager.play("door", position)
 	await _fade.fade_in(0.3)
 	transitioning = false
+
+# Underground at once, with no fade (a loaded game that was saved down there), and back out the same way.
+func enter_mine_now(entrance) -> void:
+	var room: Node2D = entrance.get_interior()
+	inside_building = entrance
+	position = room.door_world()
+	_inside_grace = 0.8
+	room.player_entered()
+	_snap_camera()
+
+func leave_mine_now() -> void:
+	var entrance = inside_building
+	if entrance != null and is_instance_valid(entrance):
+		entrance.get_interior().player_left()
+		position = entrance.door_position() + Vector2(0, 3)
+	inside_building = null
+	_snap_camera()
+
+# The camera on him at once, whatever he is in (outdoors with the island's limits, indoors centred on the room): one function, camera_follow.gd, decides where.
+func _snap_camera() -> void:
+	var camera: Node = get_parent().get_node_or_null("Camera2D")
+	if camera != null and camera.has_method("snap"):
+		camera.snap()
 
 func request_leave() -> String:
 	if inside_building == null or transitioning or state != State.FREE:
@@ -1185,10 +1436,7 @@ func _leave_sequence() -> void:
 		house.get_interior().player_left()
 		position = house.door_position() + Vector2(0, 3)
 	inside_building = null
-	var camera: Node = get_parent().get_node_or_null("Camera2D")
-	if camera != null:
-		camera.fixed_position = Vector2.INF
-		camera.global_position = (global_position + camera.target_offset).round()
+	_snap_camera()
 	AudioManager.play("door", position)
 	await _fade.fade_in(0.3)
 	transitioning = false
@@ -1225,9 +1473,14 @@ func _game_clock() -> Node:
 	return get_tree().get_first_node_in_group("game_clock")
 
 # Why he cannot go to sleep now ("" = he can): his hands must be empty and he must be tired.
-func _sleep_block() -> String:
+func _sleep_block(on_the_ground: bool = false) -> String:
 	if hands_occupied():
 		return "Put it down first"
+	if on_the_ground:
+		# (outdoors, on the ground: any time of day, but only when worn out: below sleep_ground_energy)
+		if rest.value >= _game_clock().sleep_ground_energy:
+			return "Not tired enough to sleep"
+		return ""
 	if rest.is_not_tired():
 		return "You're not tired"
 	return ""
@@ -1236,7 +1489,9 @@ func _sleep_block() -> String:
 func request_sleep_outside() -> String:
 	if state != State.FREE:
 		return ""
-	var why: String = _sleep_block()
+	if inside_building is MineEntrance:
+		return "You cannot sleep underground."
+	var why: String = _sleep_block(inside_building == null)
 	if why != "":
 		return why
 	sleep_house = null
@@ -1245,7 +1500,7 @@ func request_sleep_outside() -> String:
 		# On the floor of a room: the floor recovery (a little energy comes back).
 		_begin_sleep(_game_clock().sleep_rate_for_bed(0), "You sleep on the floor - you recover a little")
 		return ""
-	_begin_sleep(_game_clock().sleep_rate_outdoors(), "You sleep outdoors - this won't restore your energy.")
+	_begin_sleep(_game_clock().sleep_rate_outdoors(), "You sleep on the ground - you recover slowly")
 	return ""
 
 # E at a bed with empty hands: he sleeps in it (outdoors too), at the bed's quality. One sleeper per bed.
@@ -1579,12 +1834,17 @@ func put_in_toolbox_at(world: Vector2) -> bool:
 # E at a blade on the ground: picks it up. With his hands full it is a swap (swap_on_pickup) or a
 # refusal. Returns "" or a message.
 func take_blade(blade) -> String:
-	if hands_occupied() and not swap_on_pickup:
-		return "Your hands are full"
+	var blocked: String = prepare_pickup(true)
+	if blocked != "":
+		return blocked
+	var blade_dur: int = int(blade.durability)
 	blade.remove_from_group("saw_blades")
 	blade.queue_free()
 	var old: StringName = _unhold()
+	var old_dur: int = _unheld_dur
 	carrying_blade = true
+	hands.durability = blade_dur
+	_unheld_dur = old_dur
 	_place_item(old, position)
 	AudioManager.play("pickup", position)
 	return ""
@@ -1608,8 +1868,9 @@ func _give_bundle() -> void:
 # E at a pile of bundles: takes one out (keeping its age). With his hands full it is a swap
 # (swap_on_pickup) or a refusal.
 func take_bundle_from(pile) -> String:
-	if hands_occupied() and not swap_on_pickup:
-		return "Your hands are full"
+	var blocked: String = prepare_pickup(true)
+	if blocked != "":
+		return blocked
 	var age: float = pile.take_bundle()
 	if age < 0.0:
 		return ""
@@ -1687,8 +1948,9 @@ func add_bedding_to(bed) -> String:
 
 # Shift+E with empty hands: the newest bundle of bedding comes off into his hand.
 func remove_bedding_from(bed) -> String:
-	if hands_occupied():
-		return "Your hands are full."
+	var blocked: String = prepare_pickup(false)
+	if blocked != "":
+		return blocked
 	if bed.sleeper != null or bed.reserved_by != null:
 		return "Someone is sleeping there."
 	if not bed.can_edit_bedding(self):
@@ -1705,8 +1967,9 @@ func remove_bedding_from(bed) -> String:
 
 # E at a blueprint with empty hands, before any hammer hit: one delivered plank comes out into his hands.
 func take_back_plank_from(b) -> String:
-	if hands_occupied():
-		return "Your hands are full"
+	var blocked: String = prepare_pickup(false)
+	if blocked != "":
+		return blocked
 	var back: StringName = b.take_back_one()
 	if back == &"":
 		return "Work has begun: the planks can no longer be taken back"
@@ -1735,6 +1998,7 @@ func grinding_stone_add(q) -> String:
 	if msg == "":
 		held_tool = &""
 		_note_work(&"cook", q)
+		_play_action(&"grind_in", q.global_position)
 	return msg
 
 # E at a grinding stone with empty hands: takes the flour if there is some, else one press of grinding.
@@ -1747,7 +2011,10 @@ func grinding_stone_press(q) -> String:
 			AudioManager.play("pickup", position)
 		return ""
 	_note_work(&"cook", q)
-	return q.grind_press(self)
+	var msg: String = q.grind_press(self)
+	if msg == "":
+		_play_action(&"grind", q.global_position)
+	return msg
 
 # --- The campfire -----------------------------------------------------------------------------------------------
 
@@ -1755,6 +2022,9 @@ func grinding_stone_press(q) -> String:
 func campfire_fuel(fire) -> String:
 	var kind: StringName = &""
 	if dragger.is_dragging():
+		# (only a log burns: a large stone is not fuel)
+		if not dragging_log():
+			return "A %s will not burn." % HeavyItem.name_of(dragger.heavy_kind()).to_lower()
 		kind = &"log"
 	elif carrying_planks > 0:
 		kind = &"plank"
@@ -1780,7 +2050,10 @@ func campfire_fuel(fire) -> String:
 func campfire_spark(fire) -> String:
 	if held_tool != &"fire_starter":
 		return ""
-	return fire.spark_press(self)
+	var msg: String = fire.spark_press(self)
+	if msg == "":
+		_play_action(&"spark", fire.global_position)
+	return msg
 
 # E at a campfire with a flat stone: it goes on top.
 func campfire_place_stone(fire) -> String:
@@ -1793,8 +2066,9 @@ func campfire_place_stone(fire) -> String:
 
 # Shift+E at a campfire with empty hands: takes the stone off.
 func campfire_take_stone(fire) -> String:
-	if hands_occupied():
-		return "Your hands are full"
+	var blocked: String = prepare_pickup(false)
+	if blocked != "":
+		return blocked
 	if not fire.food.is_empty():
 		return "Take the food off first."
 	if fire.take_stone():
@@ -1828,8 +2102,9 @@ func campfire_take_food(fire) -> String:
 
 # The same at a pit saw: its planks and its saw blade come back one at a time.
 func take_back_from_pit(pit, what: StringName) -> String:
-	if hands_occupied():
-		return "Your hands are full"
+	var blocked: String = prepare_pickup(false)
+	if blocked != "":
+		return blocked
 	if what == &"blade":
 		if not pit.take_back_blade():
 			return "Work has begun: the saw blade can no longer be taken back"
@@ -1887,7 +2162,7 @@ func start_dismantle_work(target) -> bool:
 # What E does at a crate now (the prompt's verb): a berry or an item it takes goes in, a basket with berries pours,
 # an empty basket fills, empty hands take what the crate offers (Shift+E steps to the next kind); with anything
 # else the crate does not take it.
-const CRATE_ITEMS: Array[StringName] = [&"seed_bag", &"wheat_sheaf", &"flour", &"flatbread"]
+const CRATE_ITEMS: Array[StringName] = [&"seed_bag", &"wheat_sheaf", &"flour", &"flatbread", &"iron_ingot"]
 
 func crate_verb(crate = null) -> String:
 	if held_tool == &"berry":
@@ -1988,8 +2263,9 @@ func take_basket(item) -> String:
 		item.berries += 1
 		AudioManager.play("drop", position)
 		return ""
-	if hands_occupied() and not swap_on_pickup:
-		return "Your hands are full"
+	var blocked: String = prepare_pickup(true)
+	if blocked != "":
+		return blocked
 	var berries: int = item.berries
 	item.remove_from_group("baskets")
 	item.queue_free()
@@ -2009,8 +2285,10 @@ func request_pick(bush) -> String:
 	if held_tool == &"basket":
 		if clock != null and basket_berries >= clock.basket_capacity:
 			return "Your basket is full."
-	elif hands_occupied():
-		return "Your hands are full."
+	else:
+		var blocked: String = prepare_pickup(false)
+		if blocked != "":
+			return blocked
 	match state:
 		State.FREE:
 			if not start_pick_work(bush):
@@ -2069,8 +2347,9 @@ func request_eat() -> String:
 
 # E at a dough board with empty hands (and nothing to take or knead): he picks the board up, keeping what is on it.
 func take_board(board) -> String:
-	if hands_occupied():
-		return "Your hands are full"
+	var blocked: String = prepare_pickup(false)
+	if blocked != "":
+		return blocked
 	held_board = board.get_state()
 	held_tool = &"dough_board"
 	board.remove_from_group("dough_boards")
@@ -2090,16 +2369,23 @@ func _make_item_node(kind: StringName) -> Node2D:
 			basket.berries = _unheld_berries
 			return basket
 		&"hammer":
-			return PlankPiles.HAMMER_SCENE.instantiate()
+			var h: Node2D = PlankPiles.HAMMER_SCENE.instantiate()
+			h.durability = _unheld_dur
+			return h
 		&"shovel":
-			return PlankPiles.SHOVEL_SCENE.instantiate()
+			var sh: Node2D = PlankPiles.SHOVEL_SCENE.instantiate()
+			sh.durability = _unheld_dur
+			return sh
 		&"axe":
-			return PlankPiles.AXE_SCENE.instantiate()
+			var ax: Node2D = PlankPiles.AXE_SCENE.instantiate()
+			ax.durability = _unheld_dur
+			return ax
 		&"dough_board":
 			return Items.make_board(_unheld_board)
 	if Items.is_item(kind):
 		var item: Node2D = (load("res://scenes/GroundItem.tscn") as PackedScene).instantiate()
 		item.kind = kind
+		item.durability = _unheld_dur
 		if kind == &"seed_bag":
 			item.seeds = _unheld_seeds
 		elif kind == &"bucket":
@@ -2125,9 +2411,22 @@ func table_put(table) -> String:
 
 # E / click on water with the bucket (reach_px from his feet): one scoop, taking bucket_scoop_seconds at normal energy
 # (a tired or hungry player takes longer). Returns "" or a message.
-func scoop_water(_cell: Vector2i) -> String:
+func scoop_water(cell: Vector2i) -> String:
 	if held_tool != &"bucket":
 		return "Pick up the bucket to scoop"
+	var scoop_block: String = worn_out_block(&"bucket")
+	if scoop_block != "":
+		return scoop_block
+	# (only FRESH water fills the bucket: the sea gives the message once - not again while he keeps trying - and nothing is taken)
+	if WaterMap.is_salt(cell):
+		var now_salt: int = Time.get_ticks_msec()
+		if now_salt < _salt_said_until:
+			_salt_said_until = now_salt + 1500
+			return ""
+		_salt_said_until = now_salt + 1500
+		return SALT_TEXT
+	if not WaterMap.is_fresh(cell):
+		return ""
 	var cfg: Resource = FoodConfig.cfg()
 	if held_scoops >= cfg.bucket_capacity:
 		return "The bucket is full."
@@ -2136,9 +2435,11 @@ func scoop_water(_cell: Vector2i) -> String:
 		return ""
 	_scoop_ready_at = now_ms + int(cfg.bucket_scoop_seconds / maxf(0.1, rest.efficiency()) * 1000.0)
 	held_scoops += 1
+	wear_held(&"scoop")
+	WaterMap.record_use(cell, "the player")
 	AudioManager.play("scoop", position)
 	WorkFx.burst(get_tree(), position + Vector2(0, -6), [Color(0.55, 0.78, 0.95), Color(0.8, 0.92, 1.0)] as Array[Color], 5, 28.0, 0.35, 90.0, Vector2.UP, 70.0)
-	_work_bob()
+	_play_action(&"scoop")
 	return ""
 
 # One pour takes bucket_pour_seconds at normal energy (slower when tired or hungry): false while the last one is not done.
@@ -2176,7 +2477,7 @@ func plot_water(cell: Vector2i) -> String:
 	m.water(cell)
 	_note_work(&"water", null, cell)
 	AudioManager.play("pour", position)
-	_work_bob()
+	_play_action(&"water", m.cell_center(cell))
 	return ""
 
 # --- The dough board ---
@@ -2201,6 +2502,7 @@ func board_water(b) -> String:
 	var msg: String = b.pour_water()
 	if msg == "":
 		held_scoops -= 1
+		_play_action(&"pour", b.global_position)
 	return msg
 
 # E at the board with empty hands: takes the dough if there is some, else one press of kneading (3 make dough).
@@ -2213,7 +2515,10 @@ func board_press(b) -> String:
 			AudioManager.play("pickup", position)
 		return ""
 	_note_work(&"cook", b)
-	return b.knead_press(self)
+	var msg: String = b.knead_press(self)
+	if msg == "":
+		_play_action(&"knead", b.global_position)
+	return msg
 
 # --- Plots (see plot_manager.gd) -------------------------------------------------------------------------------
 
@@ -2236,16 +2541,24 @@ func plot_till(cell: Vector2i) -> String:
 	var m: Node2D = plot_manager()
 	if m.has_plot(cell):
 		if m.stage(cell) == &"stubble":
+			var till_block: String = worn_out_block(&"hoe")
+			if till_block != "":
+				return till_block
 			m.retill(cell)
+			wear_held(&"till")
 			_note_work(&"till", null, cell)
 			return ""
 		return "Already tilled."
 	var why: String = m.can_till(cell)
 	if why != "":
 		return why
+	var till_block2: String = worn_out_block(&"hoe")
+	if till_block2 != "":
+		return till_block2
 	m.till_press(cell)
+	wear_held(&"till")
 	_note_work(&"till", null, cell)
-	_work_bob()
+	_play_action(&"till", m.cell_center(cell))
 	return ""
 
 # E / click with a seed bag on a tilled cell: one seed is sown.
@@ -2260,7 +2573,7 @@ func plot_sow(cell: Vector2i) -> String:
 	held_seeds -= 1
 	m.sow(cell)
 	_note_work(&"sow", null, cell)
-	_work_bob()
+	_play_action(&"sow", m.cell_center(cell))
 	return ""
 
 # E / click with the sickle on a ripe cell: it is cut. It gives the wheat sheaf only (he holds the sickle, so it goes beside
@@ -2271,10 +2584,14 @@ func plot_harvest(cell: Vector2i) -> String:
 	var m: Node2D = plot_manager()
 	if m.stage(cell) != &"ripe":
 		return ""
+	var cut_block: String = worn_out_block(&"sickle")
+	if cut_block != "":
+		return cut_block
 	var cfg: Resource = FoodConfig.cfg()
 	m.harvest(cell)
+	wear_held(&"harvest")
 	_note_work(&"harvest", null, cell)
-	_work_bob()
+	_play_action(&"harvest", m.cell_center(cell))
 	var centre: Vector2 = m.cell_center(cell)
 	var beside: Vector2 = centre + Vector2(0.0, float(m.size_px()) * 0.5 + 6.0)
 	for i in cfg.wheat_per_harvest:
@@ -2291,7 +2608,7 @@ func thresh_sheaf(item) -> String:
 	if held_seeds + cfg.thresh_seeds_per_sheaf > cfg.seed_bag_capacity:
 		return "Not enough room in the bag."
 	var presses: int = int(item.get_meta(&"thresh_presses", 0)) + 1
-	_work_bob()
+	_play_action(&"thresh", item.global_position)
 	if presses < cfg.thresh_presses:
 		item.set_meta(&"thresh_presses", presses)
 		AudioManager.play("thresh_rustle", item.global_position, 1.0)
@@ -2301,6 +2618,45 @@ func thresh_sheaf(item) -> String:
 	item.queue_free()
 	AudioManager.play("thresh_done", item.global_position, 1.0)
 	return ""
+
+# --- The farm and kitchen works as a picture ---------------------------------------------------------------------------------------
+# His hit is instant (the press does its work at once); this only plays the work's animation (the shared one, CharacterAnimator.WORK) for one action
+# time while he stands there, and on through the next presses while the key is held; after the last one it plays out its cycle and he is back to idle.
+# One with no animation yet keeps the little bob.
+var _action_until_ms: int = 0
+var _action_ending: bool = false
+
+func _play_action(kind: StringName, at: Vector2 = Vector2.INF) -> void:
+	if state != State.FREE:
+		return
+	if not CharacterAnimator.has_work_anim(sprite.sprite_frames, kind):
+		_work_bob()
+		return
+	if at != Vector2.INF and absf(at.x - position.x) > 3.0:
+		sprite.flip_h = at.x < position.x
+	var seconds: float = CharacterAnimator.NOMINAL_ACTION_SECONDS / maxf(0.1, rest.efficiency())
+	animator.press(kind, seconds, sprite.flip_h)
+	_action_until_ms = Time.get_ticks_msec() + int(seconds * 1000.0)
+	_action_ending = false
+
+# Every physics frame: ends the picture when something else took over, and plays the cycle out after the last press.
+func _tick_action() -> void:
+	if not animator.in_work:
+		return
+	if state != State.FREE:
+		_end_action()
+	elif not _action_ending and Time.get_ticks_msec() > _action_until_ms:
+		_action_ending = true
+
+func _on_action_looped() -> void:
+	if animator.in_work and _action_ending:
+		_end_action()
+
+func _end_action() -> void:
+	animator.end_work()
+	_action_ending = false
+	if state == State.FREE:
+		sprite.play(_idle_anim())
 
 # A short bob for work with no swing picture of its own (like eating).
 func _work_bob() -> void:
@@ -2315,18 +2671,23 @@ func _work_bob() -> void:
 # fire starter): picks it up (a seed bag with its seeds), the same way as the tools: with his hands full it is a
 # swap (swap_on_pickup) or a refusal. Returns "" or a message.
 func take_item(item) -> String:
-	if hands_occupied() and not swap_on_pickup:
-		return "Your hands are full"
+	var blocked: String = prepare_pickup(true)
+	if blocked != "":
+		return blocked
 	var kind: StringName = item.kind
 	var seeds: int = item.amount()
+	var item_dur: int = int(item.durability)
 	item.remove_from_group("ground_items")
 	item.queue_free()
 	var old: StringName = _unhold()
+	var old_dur: int = _unheld_dur
 	held_tool = kind
+	hands.durability = item_dur
 	if kind == &"seed_bag":
 		held_seeds = seeds
 	elif kind == &"bucket":
 		held_scoops = seeds
+	_unheld_dur = old_dur
 	_place_item(old, position)
 	AudioManager.play("pickup", position)
 	return ""
@@ -2361,12 +2722,17 @@ func _held_amount(kind: StringName) -> int:
 func toolbox_put(box) -> String:
 	if not hands_occupied():
 		return ""
-	if dragger.is_dragging() or carrying_planks > 0 or carrying_blade or not box.accepts_kind(held_tool):
+	# (a saw blade goes in as a tool of its own, with its durability)
+	var holding_blade: bool = carrying_blade and not dragger.is_dragging() and carrying_planks <= 0
+	var put_kind: StringName = &"saw_blade" if holding_blade else held_tool
+	if dragger.is_dragging() or carrying_planks > 0 or not box.accepts_kind(put_kind):
 		return "The toolbox does not take that."
-	if not box.has_room(held_tool):
+	if not box.has_room(put_kind):
 		return "The toolbox is full."
 	var kind: StringName = _unhold()
-	box.add_item(kind, _held_amount(kind))
+	if kind == &"blade":
+		kind = &"saw_blade"
+	box.add_item(kind, _held_amount(kind), _unheld_dur)
 	AudioManager.play("drop", box.global_position)
 	return "Put away."
 
@@ -2379,18 +2745,22 @@ func toolbox_take(box, index: int) -> String:
 	var holder: Node = box.reserved_by(box.contents[index]["kind"])
 	if holder != null:
 		return "Reserved by %s." % holder.display_name
-	var holding_other: bool = dragger.is_dragging() or carrying_planks > 0 or carrying_blade or (held_tool != &"" and not box.accepts_kind(held_tool))
+	var holding_other: bool = dragger.is_dragging() or carrying_planks > 0 or (carrying_blade and not box.accepts_kind(&"saw_blade")) or (held_tool != &"" and not box.accepts_kind(held_tool))
 	if holding_other:
-		return "Your hands are full"
-	var swapping: bool = held_tool != &""
+		return HANDS_FULL
+	var swapping: bool = held_tool != &"" or carrying_blade
 	if swapping and not box.has_room(held_tool) and int(box.contents[index]["count"]) > 1:
 		return "The toolbox is full."
 	var chosen: Dictionary = box.take_item(index)
 	if chosen.is_empty():
 		return ""
 	var old: StringName = _unhold()
+	var old_dur: int = _unheld_dur
+	if old == &"blade":
+		old = &"saw_blade"
 	var old_amount: int = _held_amount(old) if old != &"" else 0
 	held_tool = chosen["kind"]
+	hands.durability = int(chosen.get("dur", -1))
 	match held_tool:
 		&"seed_bag":
 			held_seeds = int(chosen["amount"])
@@ -2399,7 +2769,7 @@ func toolbox_take(box, index: int) -> String:
 		&"basket":
 			basket_berries = int(chosen["amount"])
 	if old != &"":
-		box.add_item(old, old_amount)
+		box.add_item(old, old_amount, old_dur)
 	AudioManager.play("pickup", position)
 	return ""
 
@@ -2408,12 +2778,15 @@ func toolbox_take(box, index: int) -> String:
 # E / click at a tool lying on the ground (the hammer, the shovel or the axe): picks it up, the same
 # way as the blade. Returns "" or a message.
 func take_tool(item, tool: StringName) -> String:
-	if hands_occupied() and not swap_on_pickup:
-		return "Your hands are full"
+	var blocked: String = prepare_pickup(true)
+	if blocked != "":
+		return blocked
+	var tool_dur: int = int(item.durability)
 	item.remove_from_group(item.tool_group)
 	item.queue_free()
 	var old: StringName = _unhold()
 	held_tool = tool
+	hands.durability = tool_dur
 	_place_item(old, position)
 	AudioManager.play("pickup", position)
 	return ""
@@ -2432,7 +2805,12 @@ func deliver_plank_to_pit(pit) -> String:
 func deliver_blade_to_pit(pit) -> String:
 	if not carrying_blade:
 		return ""
-	if not pit.add_blade():
+	if not pit.add_blade(hands.durability):
+		# (a worn blade in the saw is swapped for the fresh one: the worn one comes into his hands, to be mended at the Forge)
+		if pit.can_swap_blade():
+			hands.durability = pit.swap_blade(hands.durability)
+			AudioManager.play("drop", position)
+			return "Saw blade replaced"
 		return "The pit saw already has its saw blade"
 	carrying_blade = false
 	AudioManager.play("drop", position)
@@ -2440,7 +2818,7 @@ func deliver_blade_to_pit(pit) -> String:
 
 # E at the pit saw (or Sawmill) with a log: it disappears from the world into it.
 func load_log_into(pit) -> bool:
-	if not dragger.is_dragging() or not pit.accept_log():
+	if not dragging_log() or not pit.accept_log():
 		return false
 	dragger.release()
 	if drag_tree != null:

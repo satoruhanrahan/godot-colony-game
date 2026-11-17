@@ -20,14 +20,15 @@ const STRIDE_LENGTH_PX: float = 14.0
 const STEP_VOLUME_PLAYER: float = 0.5
 const STEP_VOLUME_OTHER: float = 0.35
 const CARRY_FACTOR: float = 1.2
-const SOUND_OF: Dictionary = {"grass": "step_grass", "dirt": "step_dirt", "wood": "step_wood", "water": "step_water", "shore": "step_grass"}
+const SOUND_OF: Dictionary = {"grass": "step_grass", "dirt": "step_dirt", "wood": "step_wood", "water": "step_water", "shore": "step_grass", "stone": "step_stone"}
 # The shore edge is a soft step: a little quieter than the grass.
 const SURFACE_DB: Dictionary = {"shore": -4.0}
 
 # What the ground under a character is made of.
 static func surface_at(tree: SceneTree, pos: Vector2) -> String:
 	if pos.x >= 2400.0:
-		return "wood"
+		# (the floor of the mine is stone: a slightly hollow step)
+		return "stone" if MineInterior.at_point(pos) != null else "wood"
 	if WaterMap.active:
 		if WaterMap.shallow_at(pos):
 			return "water"

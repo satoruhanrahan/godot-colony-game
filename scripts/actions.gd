@@ -112,8 +112,8 @@ static func get_actions(ix, player: Node, c: Dictionary) -> Array:
 		reason = player.tool_check(tool, "chop" if verb == "Chop" else "delimb")
 	elif tool == &"hammer":
 		reason = player.tool_check(tool, "dismantle")
-	elif kind == "log" and player.hands_occupied() and not player.swap_on_pickup:
-		reason = "Your hands are full."
+	elif kind == "log" and player.pickup_block(false) != "":
+		reason = "Hands full"
 	elif kind == "talk":
 		reason = node.talk_block_reason()
 	elif kind == "thresh" and player.held_seeds + FoodConfig.cfg().thresh_seeds_per_sheaf > FoodConfig.cfg().seed_bag_capacity:

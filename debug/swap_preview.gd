@@ -1,14 +1,15 @@
 extends Node
 
 # A THROWAWAY preview (not part of the game): draws the player's animations as drawn and the same frames with the palette swap of the friend and of two
-# settler looks, one row per animation, and saves res://tools/swap_preview.png (the frames at 1:1, the image enlarged 3x for looking at only).
+# settler looks, one row per animation, and saves res://tools/swap_preview.png (the frames at 1:1, the image enlarged 2-3x for looking at only).
 # It also checks that the swapped hat and pants pixels have exactly the palettes' colours. Run this scene on its own (not headless: it needs the renderer):
 #   Godot --path . res://debug/swap_preview.tscn
 
-const ROWS: Array = ["idle", "walk", "carry_hay", "carry_wheat_sheaf", "carry_basket", "carry_flat_stone", "carry_flat_stone_idle", "hammer", "pull", "chop", "asleep"]
+const ROWS: Array = ["idle", "walk", "carry_hay", "carry_wheat_sheaf", "carry_basket", "carry_flat_stone", "carry_flat_stone_idle", "hammer", "pull", "chop", "asleep", "till", "sow", "water", "harvest", "thresh", "scoop", "pour", "spark", "knead", "grind_in", "grind", "carry_iron_ore", "carry_iron_ore_idle", "carry_charcoal", "carry_charcoal_idle", "carry_clay", "carry_clay_idle"]
+# (the new farm / kitchen animations: all their frames are drawn, so the rows can be up to 14 frames long)
 const CELL: int = 34
 const LABEL_W: int = 112
-const FRAMES_MAX: int = 6
+const FRAMES_MAX: int = 14
 const GAP: int = 14
 
 func _ready() -> void:
@@ -18,6 +19,7 @@ func _ready() -> void:
 		palettes.append(settlers[0])
 		palettes.append(settlers[3] if settlers.size() > 3 else settlers[1])
 	var player_frames: SpriteFrames = load("res://sprites/main_character_frames.tres")
+	CharacterAnimator.ensure_extra_art(player_frames)
 	var friend_frames: SpriteFrames = ColonistFrames.get_frames()
 	var col_w: int = FRAMES_MAX * CELL + GAP
 	var width: int = LABEL_W + palettes.size() * col_w + 10
@@ -71,8 +73,34 @@ func _ready() -> void:
 				var px: Color = image.get_pixel(x0 + xx, stone_row_y + yy)
 				seen[px.to_html(false)] = int(seen.get(px.to_html(false), 0)) + 1
 		print("SWAP_STONE %s: the colours in the stone rows (hex: pixels): %s" % ["player" if pal == null else pal.palette_name, str(seen)])
+	# the new animations: every hat / pants source pixel of the player's art must come out as the palette's hat / pants colour exactly (above / below the split row)
+	var new_anims: Array = ["carry_iron_ore", "carry_charcoal", "carry_clay", "till", "sow", "water", "harvest", "thresh", "scoop", "pour", "spark", "knead", "grind_in", "grind"]
+	for p in palettes.size():
+		var pal2: CharacterPalette = palettes[p]
+		var bad: int = 0
+		var checked: int = 0
+		var x1: int = LABEL_W + p * col_w
+		for anim2 in new_anims:
+			var r2: int = ROWS.find(anim2)
+			var frames2: SpriteFrames = player_frames if pal2 == null else friend_frames
+			var split: float = PaletteSwap.split_row(frames2, StringName(anim2))
+			for i in frames2.get_frame_count(anim2):
+				var src: Image = (frames2.get_frame_texture(anim2, i) as AtlasTexture).atlas.get_image()
+				var reg: Rect2i = Rect2i((frames2.get_frame_texture(anim2, i) as AtlasTexture).region)
+				for yy in reg.size.y:
+					for xx in reg.size.x:
+						var src_px: Color = src.get_pixel(reg.position.x + xx, reg.position.y + yy)
+						if src_px.a < 0.5 or src_px.to_html(false) != "484a77":
+							continue
+						var want: Color = Color("#484a77") if pal2 == null else (pal2.hat_color if float(yy) < split else pal2.pants_color)
+						var got: Color = image.get_pixel(x1 + i * CELL + xx, 30 + r2 * CELL + yy)
+						checked += 1
+						if got.to_html(false) != want.to_html(false):
+							bad += 1
+		print("SWAP_NEW %s: %d hat / pants pixels of the new animations checked, %d not the palette's colour" % ["player" if pal2 == null else pal2.palette_name, checked, bad])
+	var scale: int = 2 if width > 1500 else 3
 	var big := image.duplicate() as Image
-	big.resize(width * 3, height * 3, Image.INTERPOLATE_NEAREST)
+	big.resize(width * scale, height * scale, Image.INTERPOLATE_NEAREST)
 	var path: String = ProjectSettings.globalize_path("res://tools/swap_preview.png")
 	big.save_png(path)
 	print("SWAP_PREVIEW saved to %s" % path)
@@ -87,7 +115,7 @@ func _sprite(parent: Node, frames: SpriteFrames, anim: String, frame: int, at: V
 	parent.add_child(s)
 	if palette != null:
 		PaletteSwap.apply(s, palette)
-	s.animation = anim
-	s.frame = frame
-	s.stop()
+	s.play(StringName(anim))
+	s.set_frame_and_progress(frame, 0.0)
+	s.pause()
 	return s

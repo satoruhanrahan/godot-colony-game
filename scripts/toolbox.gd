@@ -17,19 +17,26 @@ extends Node2D
 #  - "Move Toolbox" (the generic two_person_carry flag, on for this object only): the player and the friend lift it and carry it
 #    to a new spot together (see carry_together.gd for the whole description). The button is greyed with the reason when it
 #    cannot be done (hands full, no friend, the friend asleep / indoors / too tired or hungry).
-#  - The contents are this object's own state (`contents`: kind, amount (seeds, scoops, berries) and count), set by whoever
+#  - The contents are this object's own state (`contents`: kind, amount (seeds, scoops, berries), count and `dur`), set by whoever
 #    places it (init_contents). Colonists and workers keep their own tools and never look at it.
+#  - TOOL WEAR (tool_wear.gd): every tool that wears is an entry of its own with its DURABILITY (`dur`, -1 = new); only the tools that never wear (the fire
+#    starter) stack. The panel shows "Axe 63%", a small bar (red under 25 %) and "Needs repair" at 15 % or less. A colonist takes the BEST usable one (never one at
+#    15 % or less while another exists); the Smith asks for the WORST (take_reserved(..., &"worst")). A worn tool stays in the box: nothing is ever lost.
 
 const Items = preload("res://scripts/items.gd")
 const GroundPlacement = preload("res://scripts/ground_placement.gd")
-const TOOL_KINDS: Array[StringName] = [&"hammer", &"shovel", &"axe", &"hoe", &"sickle", &"fire_starter"]
+const TOOL_KINDS: Array[StringName] = [&"hammer", &"shovel", &"axe", &"hoe", &"sickle", &"fire_starter", &"pickaxe", &"saw_blade", &"torch"]
 const ICONS: Dictionary = {
 	&"hammer": "res://sprites/hammer.png", &"shovel": "res://sprites/shovel.png", &"axe": "res://sprites/axe.png",
-	&"basket": "res://sprites/basket.png",
+	&"basket": "res://sprites/basket.png", &"saw_blade": "res://sprites/saw_blade.png",
 }
-const NAMES: Dictionary = {&"hammer": "Hammer", &"shovel": "Shovel", &"axe": "Axe", &"basket": "Basket"}
+const NAMES: Dictionary = {&"hammer": "Hammer", &"shovel": "Shovel", &"axe": "Axe", &"basket": "Basket", &"saw_blade": "Saw blade"}
+const BAR_GREEN: Color = Color(0.45, 0.75, 0.4)
+const BAR_RED: Color = Color(0.86, 0.27, 0.22)
+# The bar turns red under this share (the "Needs repair" text is at ToolWear's repair line, 15 %).
+const BAR_RED_UNDER: float = 0.25
 
-@export var accepts: Array[StringName] = [&"hammer", &"shovel", &"axe", &"hoe", &"sickle", &"fire_starter", &"basket", &"bucket", &"seed_bag"]
+@export var accepts: Array[StringName] = [&"hammer", &"shovel", &"axe", &"hoe", &"sickle", &"fire_starter", &"pickaxe", &"saw_blade", &"torch", &"basket", &"bucket", &"seed_bag"]
 @export var toolbox_capacity: int = 16
 @export var close_distance_px: float = 96.0
 @export var closed_texture: Texture2D
@@ -51,7 +58,8 @@ const NAMES: Dictionary = {&"hammer": "Hammer", &"shovel": "Shovel", &"axe": "Ax
 # How high the box hangs above the ground while carried (px), and how close the player must be to lift it.
 @export var carry_lift_px: float = 5.0
 
-# [{kind, amount, count}]: a tool stacks (count), a basket / bucket / seed bag is an entry of its own with what it holds.
+# [{kind, amount, count, dur}]: a tool that never wears stacks (count); a tool that wears, a basket, a bucket and a seed bag are entries of their own (count 1) with what
+# they hold and how worn they are (`dur`, -1 = not tracked).
 var contents: Array[Dictionary] = []
 var init_contents: Array = []
 var is_open: bool = false
@@ -80,8 +88,14 @@ func _ready() -> void:
 	if closed_texture != null:
 		sprite.texture = closed_texture
 	for entry in init_contents:
-		add_item(entry[0], entry[1] if entry.size() > 1 else 0)
+		add_item(entry[0], entry[1] if entry.size() > 1 else 0, entry[2] if entry.size() > 2 else -1)
 	Ui.register_closable(Callable(self, "is_panel_open"), Callable(self, "close"), "the toolbox panel", Ui.TIER_PANEL)
+
+var _click_outside: PanelClickOutside = null
+
+# The open panel in window pixels (for the click-outside helper).
+func screen_rects() -> Array:
+	return [Rect2(_panel.position, _panel.size)] if is_instance_valid(_panel) else []
 
 func is_panel_open() -> bool:
 	return is_open
@@ -123,8 +137,9 @@ func carry_end_offset_px() -> float:
 
 var reserved: Dictionary = {}
 var borrowed: Dictionary = {}
-# The amount (seeds, scoops) of what take_reserved took out last.
+# The amount (seeds, scoops) and the durability of what take_reserved took out last.
 var last_amount: int = 0
+var last_durability: int = -1
 
 func reserved_by(kind: StringName) -> Node:
 	if reserved.has(kind) and not is_instance_valid(reserved[kind]):
@@ -136,12 +151,66 @@ func borrowed_by(kind: StringName) -> Node:
 		borrowed.erase(kind)
 	return borrowed.get(kind)
 
-# A tool that is in the box and nobody has reserved.
+# A tool that is in the box, fit to be taken for a new job (not at the repair line) and nobody has reserved.
 func tool_free(kind: StringName) -> bool:
-	return kinds().has(kind) and reserved_by(kind) == null
+	return has_usable(kind) and reserved_by(kind) == null
 
-func reserve_tool(kind: StringName, who: Node) -> bool:
-	if not kinds().has(kind):
+# The index of the best tool of this kind (the most durable; the fullest seed bag), -1 when none is fit to take: a tool at 15 % or less is never taken for a new job.
+func best_index(kind: StringName) -> int:
+	var best: int = -1
+	var best_score: float = -1.0
+	for i in contents.size():
+		var e: Dictionary = contents[i]
+		if e["kind"] != kind or not ToolWear.usable(kind, int(e["dur"])):
+			continue
+		var score: float = ToolWear.fraction(kind, int(e["dur"]))
+		if kind == &"seed_bag":
+			score = float(e["amount"])
+		if score > best_score:
+			best_score = score
+			best = i
+	return best
+
+# The index of the most worn tool of this kind that the Smith would mend (below the Smith's line), -1 when none.
+func worst_index(kind: StringName) -> int:
+	var worst: int = -1
+	var worst_score: float = 2.0
+	for i in contents.size():
+		var e: Dictionary = contents[i]
+		if e["kind"] != kind or not ToolWear.smith_wants(kind, int(e["dur"])):
+			continue
+		var score: float = ToolWear.fraction(kind, int(e["dur"]))
+		if score < worst_score:
+			worst_score = score
+			worst = i
+	return worst
+
+func has_usable(kind: StringName) -> bool:
+	return best_index(kind) >= 0
+
+# Every tool of this kind in the box is worn (there is one, but none is fit to take).
+func only_worn(kind: StringName) -> bool:
+	return kinds().has(kind) and best_index(kind) < 0
+
+# How many of this kind are in the box (an entry each, or a stack's count).
+func count_of(kind: StringName) -> int:
+	var n: int = 0
+	for e in contents:
+		if e["kind"] == kind:
+			n += int(e["count"])
+	return n
+
+# The durabilities of every tool of this kind in the box (for the self-check and the bug-bash).
+func durabilities(kind: StringName) -> Array:
+	var out: Array = []
+	for e in contents:
+		if e["kind"] == kind:
+			for i in int(e["count"]):
+				out.append(ToolWear.norm(kind, int(e["dur"])))
+	return out
+
+func reserve_tool(kind: StringName, who: Node, mode: StringName = &"best") -> bool:
+	if (worst_index(kind) if mode == &"worst" else best_index(kind)) < 0:
 		return false
 	var holder: Node = reserved_by(kind)
 	if holder != null and holder != who:
@@ -155,22 +224,17 @@ func release_tool(kind: StringName, who: Node) -> void:
 		reserved.erase(kind)
 		_refresh()
 
-# The reserving colonist takes the tool out: it is lent to him. False if it is not his or not there.
-func take_reserved(kind: StringName, who: Node) -> bool:
+# The reserving colonist takes the tool out: it is lent to him. False if it is not his or not there. `mode` &"best" takes the most durable fit one (of several seed bags
+# the fullest), &"worst" (the Smith) the most worn one that wants mending.
+func take_reserved(kind: StringName, who: Node, mode: StringName = &"best") -> bool:
 	if reserved_by(kind) != who:
 		return false
-	var idx: int = kinds().find(kind)
+	var idx: int = worst_index(kind) if mode == &"worst" else best_index(kind)
 	if idx < 0:
 		reserved.erase(kind)
 		return false
-	# (of several seed bags the fullest comes out first)
-	if kind == &"seed_bag":
-		var best: int = -1
-		for i in contents.size():
-			if contents[i]["kind"] == kind and int(contents[i]["amount"]) > best:
-				best = int(contents[i]["amount"])
-				idx = i
 	last_amount = int(contents[idx]["amount"])
+	last_durability = int(contents[idx]["dur"])
 	take_item(idx)
 	reserved.erase(kind)
 	borrowed[kind] = who
@@ -178,8 +242,8 @@ func take_reserved(kind: StringName, who: Node) -> bool:
 	return true
 
 # He puts it back (false when the box has no room for it).
-func return_tool(kind: StringName, who: Node, amount: int = 0) -> bool:
-	if not add_item(kind, amount):
+func return_tool(kind: StringName, who: Node, amount: int = 0, dur: int = -1) -> bool:
+	if not add_item(kind, amount, dur):
 		return false
 	if borrowed.get(kind) == who:
 		borrowed.erase(kind)
@@ -271,7 +335,8 @@ func move_disabled_reason() -> String:
 		return "Nobody to carry it."
 	if player.inside_building != null:
 		return "Only outdoors."
-	if player.hands_occupied():
+	# (a tool in his hands is put into this box by the one pickup rule when the move starts; anything else must be put down)
+	if player.hands_occupied() and not player.holding_hand_tool():
 		return "Put down what you are holding first."
 	return friend_reason(helper())
 
@@ -281,6 +346,9 @@ func start_carry() -> String:
 	if why != "":
 		return why
 	var player: Node = get_tree().get_first_node_in_group("player")
+	var blocked: String = player.prepare_pickup(false)
+	if blocked != "":
+		return blocked
 	var job: Node2D = load("res://scripts/carry_together.gd").new()
 	get_parent().add_child(job)
 	job.setup(self, player, helper())
@@ -296,6 +364,23 @@ func tool_count() -> int:
 			total += int(entry["count"])
 	return total
 
+# --- Saving and loading (the game has no save slot yet: this is the data it will store) -------------------------------------------------------------------
+# What is in the box, each tool with its durability. (The lending - reserved, borrowed - is a moment of the running game, not saved.)
+
+func save_state() -> Dictionary:
+	var list: Array = []
+	for e in contents:
+		list.append({"kind": String(e["kind"]), "amount": int(e["amount"]), "count": int(e["count"]), "dur": int(e.get("dur", -1))})
+	return {"contents": list}
+
+func load_state(d: Dictionary) -> void:
+	contents.clear()
+	reserved.clear()
+	borrowed.clear()
+	for e in d.get("contents", []):
+		contents.append({"kind": Items.canonical(StringName(e["kind"])), "amount": int(e["amount"]), "count": int(e["count"]), "dur": int(e.get("dur", -1))})
+	_refresh()
+
 func item_count() -> int:
 	var total: int = 0
 	for entry in contents:
@@ -310,33 +395,45 @@ func readout() -> String:
 func accepts_kind(kind: StringName) -> bool:
 	return accepts.has(kind)
 
+# (a tool that never wears stacks with its own kind; every other thing needs a slot of its own)
+func stacks(kind: StringName) -> bool:
+	return TOOL_KINDS.has(kind) and not ToolWear.tracks(kind)
+
+# Slots free for a NEW thing: what is lent out (borrowed) has its place kept, so a tool that comes back always fits.
+func spare_slots() -> int:
+	var lent: int = 0
+	for k in borrowed.keys():
+		if is_instance_valid(borrowed[k]):
+			lent += 1
+	return toolbox_capacity - contents.size() - lent
+
 func has_room(kind: StringName, amount: int = 0) -> bool:
-	if TOOL_KINDS.has(kind):
+	if stacks(kind):
 		for entry in contents:
 			if entry["kind"] == kind:
 				return true
 	return contents.size() < toolbox_capacity
 
-# Puts something in (a tool stacks with the same tool). False when it is full or not accepted.
-func add_item(kind: StringName, amount: int = 0) -> bool:
+# Puts something in (a tool that never wears stacks with the same tool; one that wears keeps its durability, `dur` -1 = new). False when it is full or not accepted.
+func add_item(kind: StringName, amount: int = 0, dur: int = -1) -> bool:
 	if not accepts_kind(kind) or not has_room(kind, amount):
 		return false
-	if TOOL_KINDS.has(kind):
+	if stacks(kind):
 		for entry in contents:
 			if entry["kind"] == kind:
 				entry["count"] = int(entry["count"]) + 1
 				_refresh()
 				return true
-	contents.append({"kind": kind, "amount": amount, "count": 1})
+	contents.append({"kind": kind, "amount": amount, "count": 1, "dur": ToolWear.norm(kind, dur)})
 	_refresh()
 	return true
 
-# Takes one out of slot `index`: {kind, amount}, or {} if there is none.
+# Takes one out of slot `index`: {kind, amount, dur}, or {} if there is none.
 func take_item(index: int) -> Dictionary:
 	if index < 0 or index >= contents.size():
 		return {}
 	var entry: Dictionary = contents[index]
-	var out: Dictionary = {"kind": entry["kind"], "amount": entry["amount"]}
+	var out: Dictionary = {"kind": entry["kind"], "amount": entry["amount"], "dur": int(entry.get("dur", -1))}
 	entry["count"] = int(entry["count"]) - 1
 	if int(entry["count"]) <= 0:
 		contents.remove_at(index)
@@ -365,6 +462,9 @@ func close() -> void:
 	if closed_texture != null:
 		sprite.texture = closed_texture
 	AudioManager.play("toolbox_close", global_position)
+	if is_instance_valid(_click_outside):
+		_click_outside.queue_free()
+	_click_outside = null
 	if is_instance_valid(_root):
 		_root.queue_free()
 	_root = null
@@ -390,9 +490,10 @@ func _process(_delta: float) -> void:
 # What the player holds that the box would take ("" = nothing): the name for the "Put away" button.
 func held_acceptable_name() -> String:
 	var player: Node = get_tree().get_first_node_in_group("player")
-	if player == null or player.dragger.is_dragging() or player.carrying_planks > 0 or player.carrying_blade:
+	if player == null or player.dragger.is_dragging() or player.carrying_planks > 0:
 		return ""
-	var kind: StringName = player.held_tool
+	# (a saw blade in the hands goes in as a tool of its own)
+	var kind: StringName = &"saw_blade" if player.carrying_blade else player.held_tool
 	if kind == &"" or not accepts_kind(kind) or not has_room(kind):
 		return ""
 	return _display_name(kind)
@@ -480,14 +581,10 @@ func _build_panel() -> void:
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	Ui.menu_root.add_child(_root)
-	# a click outside the panel closes it
-	var catcher := Control.new()
-	catcher.set_anchors_preset(Control.PRESET_FULL_RECT)
-	catcher.mouse_filter = Control.MOUSE_FILTER_STOP
-	catcher.gui_input.connect(func(event: InputEvent) -> void:
-		if event is InputEventMouseButton and event.pressed:
-			close())
-	_root.add_child(catcher)
+	# a click outside the panel closes it (the shared helper: the world's click is eaten, a HUD button still gets its own)
+	if is_instance_valid(_click_outside):
+		_click_outside.queue_free()
+	_click_outside = PanelClickOutside.attach(self, Callable(self, "is_panel_open"), Callable(self, "screen_rects"), Callable(self, "close"))
 	_panel = PanelContainer.new()
 	_panel.theme_type_variation = &"DarkPanel"
 	_root.add_child(_panel)
@@ -525,7 +622,7 @@ func _build_panel() -> void:
 	for i in toolbox_capacity:
 		var slot := PanelContainer.new()
 		slot.theme_type_variation = &"SlotPanel"
-		slot.custom_minimum_size = Vector2(Ui.px(80), Ui.px(92))
+		slot.custom_minimum_size = Vector2(Ui.px(80), Ui.px(110))
 		slot.mouse_filter = Control.MOUSE_FILTER_STOP
 		slot.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		slot.mouse_entered.connect(func() -> void:
@@ -558,7 +655,30 @@ func _build_panel() -> void:
 		count_label.add_theme_font_size_override("font_size", Ui.font_size("small"))
 		count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		box.add_child(count_label)
-		_slot_nodes.append({"slot": slot, "holder": holder, "icon": icon, "name": name_label, "count": count_label})
+		# the condition: a small bar (red under 25 %) and, at 15 % or less, "Needs repair"
+		var bar_back := Control.new()
+		bar_back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar_back.custom_minimum_size = Vector2(Ui.px(56), Ui.px(5))
+		bar_back.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var bar_bg := ColorRect.new()
+		bar_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar_bg.color = Color(0, 0, 0, 0.6)
+		bar_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+		bar_back.add_child(bar_bg)
+		var bar_fill := ColorRect.new()
+		bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar_fill.position = Vector2.ZERO
+		bar_back.add_child(bar_fill)
+		bar_back.visible = false
+		box.add_child(bar_back)
+		var warn_label := Label.new()
+		warn_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		warn_label.add_theme_font_size_override("font_size", Ui.font_size("small"))
+		warn_label.add_theme_color_override("font_color", BAR_RED)
+		warn_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		warn_label.text = ""
+		box.add_child(warn_label)
+		_slot_nodes.append({"slot": slot, "holder": holder, "icon": icon, "name": name_label, "count": count_label, "bar": bar_back, "fill": bar_fill, "warn": warn_label})
 	# "Put away [item]" while an accepted item is in the hands
 	_put_button = Button.new()
 	_put_button.focus_mode = Control.FOCUS_NONE
@@ -651,6 +771,7 @@ func _refresh() -> void:
 			nodes["name"].text = "%s (with %s)" % [_display_name(out_kind), out_who.display_name if out_who != null else "?"]
 			nodes["count"].text = "bring back"
 			nodes["slot"].modulate = Color(1, 1, 1, 0.5)
+			_show_condition(nodes, &"", -1)
 			continue
 		if i < contents.size():
 			var entry: Dictionary = contents[i]
@@ -663,12 +784,13 @@ func _refresh() -> void:
 				var factor: float = float(maxi(1, floori(minf(box.x / tex.get_width(), box.y / tex.get_height()))))
 				icon.size = tex.get_size() * factor
 				icon.position = ((box - icon.size) * 0.5).round()
-			var label: String = _display_name(entry["kind"])
+			var label: String = ToolWear.label(entry["kind"], _display_name(entry["kind"]), int(entry["dur"]))
 			if entry["kind"] == &"seed_bag" or entry["kind"] == &"bucket" or entry["kind"] == &"basket":
-				label = Items.hover_text(entry["kind"], int(entry["amount"])) if entry["kind"] != &"basket" else "Basket %d" % int(entry["amount"])
+				label = Items.hover_text(entry["kind"], int(entry["amount"]), int(entry["dur"])) if entry["kind"] != &"basket" else "Basket %d" % int(entry["amount"])
 			nodes["name"].text = label
 			nodes["count"].text = ("%d   x%d" % [i + 1, entry["count"]]) if int(entry["count"]) > 1 else str(i + 1)
 			nodes["slot"].modulate = Color.WHITE
+			_show_condition(nodes, entry["kind"], int(entry["dur"]))
 			var lent_to: Node = reserved_by(entry["kind"])
 			if lent_to != null:
 				nodes["name"].text = "%s\nReserved by %s" % [nodes["name"].text, lent_to.display_name]
@@ -678,3 +800,19 @@ func _refresh() -> void:
 			nodes["name"].text = ""
 			nodes["count"].text = ""
 			nodes["slot"].modulate = Color(1, 1, 1, 0.45)
+			_show_condition(nodes, &"", -1)
+
+# The small bar and the "Needs repair" text of a slot (nothing for a thing that does not wear).
+func _show_condition(nodes: Dictionary, kind: StringName, dur: int) -> void:
+	var bar: Control = nodes["bar"]
+	var warn: Label = nodes["warn"]
+	if kind == &"" or not ToolWear.tracks(kind):
+		bar.visible = false
+		warn.text = ""
+		return
+	var frac: float = ToolWear.fraction(kind, dur)
+	bar.visible = true
+	var fill: ColorRect = nodes["fill"]
+	fill.size = Vector2(bar.custom_minimum_size.x * frac, bar.custom_minimum_size.y)
+	fill.color = BAR_RED if frac < BAR_RED_UNDER else BAR_GREEN
+	warn.text = "Needs repair" if ToolWear.needs_repair(kind, dur) else ""

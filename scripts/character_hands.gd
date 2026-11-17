@@ -18,6 +18,8 @@ const BLADE: StringName = &"saw_blade"
 
 var kind: StringName = &""
 var amount: int = 0
+# How much is left of a tool that wears (tool_wear.gd), -1 = new. It travels with the tool: toolbox -> hands -> toolbox / ground.
+var durability: int = -1
 # Taken from a toolbox / the ground as a tool (a colonist's hammer) rather than carried as a material or item.
 var as_tool: bool = false
 # The log he drags (a LogDragger, or null) and the toolbox he carries with another (set by the owner): they take the hands as well.
@@ -40,6 +42,10 @@ func _init(owner: String = "") -> void:
 
 func is_dragging() -> bool:
 	return dragger != null and dragger.is_dragging()
+
+# The id of the heavy thing he drags (&"log", &"large_stone"), &"" when he drags nothing.
+func dragged_kind() -> StringName:
+	return dragger.heavy_kind() if is_dragging() else &""
 
 func is_carrying_together() -> bool:
 	return together != null
@@ -69,7 +75,7 @@ func tool() -> StringName:
 	return kind if as_tool else &""
 
 # Takes `k` into the slot. False when the hands are already full (a plank on top of planks is the same kind: it adds).
-func pick_up(k: StringName, n: int = 1, tool_flag: bool = false) -> bool:
+func pick_up(k: StringName, n: int = 1, tool_flag: bool = false, dur: int = -1) -> bool:
 	if k == &"":
 		return true
 	# (planks are one kind of thing in a stack; nothing else stacks)
@@ -81,28 +87,30 @@ func pick_up(k: StringName, n: int = 1, tool_flag: bool = false) -> bool:
 	kind = k
 	amount = n
 	as_tool = tool_flag
+	durability = dur
 	return true
 
 # Empties the slot and says what was in it ({} when it was empty). The caller puts that somewhere.
 func put_down() -> Dictionary:
 	if kind == &"":
 		return {}
-	var out: Dictionary = {"kind": kind, "amount": amount, "tool": as_tool}
+	var out: Dictionary = {"kind": kind, "amount": amount, "tool": as_tool, "dur": durability}
 	clear()
 	return out
 
 # Takes the new thing and hands back the old in one step (the caller places the old one). The hands must not be busy with a log or a toolbox.
-func swap(k: StringName, n: int = 1, tool_flag: bool = false) -> Dictionary:
+func swap(k: StringName, n: int = 1, tool_flag: bool = false, dur: int = -1) -> Dictionary:
 	if is_dragging() or is_carrying_together():
 		return {}
 	var old: Dictionary = put_down()
-	pick_up(k, n, tool_flag)
+	pick_up(k, n, tool_flag, dur)
 	return old
 
 func clear() -> void:
 	kind = &""
 	amount = 0
 	as_tool = false
+	durability = -1
 
 # Takes `n` of what is in the slot away (a plank delivered); the slot empties at zero.
 func use(n: int = 1) -> void:

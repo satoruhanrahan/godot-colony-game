@@ -18,11 +18,11 @@ const OPEN_SECONDS: float = 0.5
 @export var crate_planks: int = 2
 @export var crate_build_hits: int = 4
 @export var capacity: int = 12
-@export var accepted_items: Array[StringName] = [&"berry", &"seed_bag", &"wheat_sheaf", &"flour", &"flatbread"]
+@export var accepted_items: Array[StringName] = [&"berry", &"seed_bag", &"wheat_sheaf", &"flour", &"flatbread", &"iron_ingot", &"iron_ore", &"clay", &"charcoal", &"bloom"]
 # Set when it was built from a blueprint (what dismantling returns).
 @export var building_type: BuildingType
 # The readout shows while the mouse is over the crate.
-@export var label_name: Dictionary = {"berry": "Berries", "seed_bag": "Seed bag", "wheat_sheaf": "Wheat sheaf", "flour": "Flour", "flatbread": "Flatbread"}
+@export var label_name: Dictionary = {"berry": "Berries", "seed_bag": "Seed bag", "wheat_sheaf": "Wheat sheaf", "flour": "Flour", "flatbread": "Flatbread", "iron_ingot": "Iron ingots", "iron_ore": "Iron ore", "clay": "Clay", "charcoal": "Charcoal", "bloom": "Iron blooms"}
 
 # What is in it: kind -> count. A seed bag keeps its own seed count: bags lists the seeds of each bag in the crate
 # (contents["seed_bag"] is how many there are), and taking one out returns the same bag with the same seeds.
@@ -30,7 +30,7 @@ var contents: Dictionary = {}
 var bags: Array[int] = []
 # The kind empty hands take (Shift+E steps to the next kind that is in the crate); berries first by default.
 var pick_kind: StringName = &""
-const TAKE_ORDER: Array[StringName] = [&"berry", &"flatbread", &"flour", &"wheat_sheaf", &"seed_bag"]
+const TAKE_ORDER: Array[StringName] = [&"berry", &"flatbread", &"flour", &"wheat_sheaf", &"seed_bag", &"iron_ingot", &"iron_ore", &"clay", &"charcoal", &"bloom"]
 # Whoever is taking from it right now (a colonist), else null.
 var claimed_by = null
 
@@ -169,6 +169,23 @@ func _refresh() -> void:
 	if count_label != null:
 		count_label.text = readout()
 
+# --- Saving and loading (the game has no save slot yet: this is the data it will store) ------------------------------------------------------------------
+
+func save_state() -> Dictionary:
+	var kinds: Dictionary = {}
+	for kind in contents:
+		kinds[String(kind)] = int(contents[kind])
+	return {"contents": kinds, "bags": bags.duplicate()}
+
+func load_state(d: Dictionary) -> void:
+	contents.clear()
+	for kind in d.get("contents", {}):
+		contents[String(kind)] = int(d["contents"][kind])
+	bags.clear()
+	for s in d.get("bags", []):
+		bags.append(int(s))
+	_refresh()
+
 # --- Using it -------------------------------------------------------------------------------------------------
 
 # The lid lifts for a moment, with its sound.
@@ -233,7 +250,7 @@ func spill_outside(near: Vector2) -> void:
 		planks_back -= n
 	# What it held is put out beside the door too (a seed bag with its seeds; berries have no item to be).
 	var Items = load("res://scripts/items.gd")
-	for kind in [&"flatbread", &"flour", &"wheat_sheaf"]:
+	for kind in [&"flatbread", &"flour", &"wheat_sheaf", &"iron_ingot", &"iron_ore", &"clay", &"charcoal", &"bloom"]:
 		for i in count_of(kind):
 			Items.put(get_tree(), get_parent(), kind, at + Vector2(randf_range(-12, 12), randf_range(0, 8)), Rect2(0, 0, 640, 640))
 	for seeds in bags:

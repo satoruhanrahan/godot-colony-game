@@ -120,13 +120,18 @@ static func put_bundle(tree: SceneTree, parent: Node, near: Vector2, merge_radiu
 	return spawn_bundle_pile(parent, free_spot(tree, near, map_rect, fallback), age)
 
 # A tool by name ("hammer", "shovel" or "axe") put down at `spot`.
-static func spawn_tool(tool: StringName, parent: Node, spot: Vector2):
+static func spawn_tool(tool: StringName, parent: Node, spot: Vector2, dur: int = -1):
+	var node = null
 	match tool:
 		&"shovel":
-			return spawn_shovel(parent, spot)
+			node = spawn_shovel(parent, spot)
 		&"axe":
-			return spawn_axe(parent, spot)
-	return spawn_hammer(parent, spot)
+			node = spawn_axe(parent, spot)
+		_:
+			node = spawn_hammer(parent, spot)
+	# (a tool keeps how worn it is wherever it lies)
+	node.durability = dur
+	return node
 
 static func _spawn(scene: PackedScene, parent: Node, spot: Vector2):
 	var item = scene.instantiate()

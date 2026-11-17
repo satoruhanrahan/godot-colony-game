@@ -31,6 +31,9 @@ static func seconds(kind: StringName, player: Node) -> float:
 			return 0.8
 		&"water":
 			return FoodConfig.cfg().bucket_pour_seconds
+		&"quarry", &"mining":
+			# (one blow of the pickaxe: Boulder.strike_seconds)
+			return 1.0
 	return 0.4
 
 # One chop (or delimb) hit on a tree. Returns {"done", "total", "finished"}.

@@ -57,6 +57,18 @@ const SLEEPY_SWING_SECONDS: float = 2.5
 const SLEEPY_CARRY_SECONDS: float = 45.0
 const SLEEPY_MAX_SECONDS: float = 75.0
 var sleepy: bool = false
+# Hungry or sleepy while underground: he finishes the cell in hand, puts what he holds away, walks out and only then eats or sleeps (see _mine_needs_step). Set by Colonist._schedule_tick.
+var mine_needs: bool = false
+const MINE_FINISH_SECONDS: float = 30.0
+# The torches he took from the toolbox with the pickaxe and has not set yet (mine_jobs.gd; they go back into the box with the pickaxe).
+var pocket_torches: int = 0
+# The mine messages said (once while the condition lasts) and the cells he gave up for a while (cell -> until).
+var mine_said: Dictionary = {}
+var mine_skip: Dictionary = {}
+# A haul out of the mine has begun (more than ore_batch things near him, or no mark left to dig): it goes on until nothing is left lying there, so the pickaxe is swapped once, not for every thing.
+var mine_hauling: bool = false
+# Marks exist but none can be dug yet: the status line says so ("Waiting for the way to open").
+var mine_waiting: bool = false
 var _sleepy_time: float = 0.0
 var _sleepy_strikes: int = 0
 var _prev_working: bool = false
@@ -232,6 +244,10 @@ func prepare_instantly() -> void:
 		assist_cook = null
 	release_all(false, false)
 	put_away_for_sleep_now("the sleep skip")
+	# (he is not left underground: the sleep skip puts him out at the doorway)
+	if in_mine():
+		_return_pocket_torches()
+		leave_room_now()
 
 # What the job says it does, and where when that is inside a building ("Hauling planks in the House"; the Build job words it itself).
 func _job_status(j) -> String:
@@ -267,7 +283,13 @@ func ready_for_bed() -> bool:
 
 func _sleepy_step(delta: float) -> void:
 	_sleepy_time += delta
-	status = "Getting ready for bed"
+	_tidy_step(delta, true, "Getting ready for bed")
+
+# The same tidying for going aboard the ship (see THE SHIP below): jobs let go, a tool goes into a toolbox, a carried thing to its place. `tools_may_drop`: what is
+# still in his hands when time runs out is put down beside his house (the sleep); aboard the ship a tool is never put on the ground (he stays instead) and only a
+# carried item with nowhere to go is set down where he stands, as a normal item.
+func _tidy_step(delta: float, tools_may_drop: bool, label: String) -> void:
+	status = label
 	# 1. the job in hand: the swing finishes, a delivery goes on; then the job lets go (its claims go, its target is free for others)
 	if assist_cook != null:
 		assist_cook.release()
@@ -314,10 +336,128 @@ func _sleepy_step(delta: float) -> void:
 		if work_job != null:
 			work_job.release()
 			work_job = null
-		print("SLEEP: %s could not take what he holds to its place in time: set down beside his house" % c.display_name)
-		set_down_near_house()
+		if tools_may_drop:
+			print("SLEEP: %s could not take what he holds to its place in time: set down beside his house" % c.display_name)
+			set_down_near_house()
+		elif tools.holding():
+			pass
+		else:
+			drop_carry(true, c.position)
 	if dragger.is_dragging() and work_job == null:
 		dragger.drop()
+
+# --- Underground: hunger and sleep, and what the player sees ---------------------------------------------------------------------------------------------------
+var _mine_need_on: bool = false
+
+# He is in the mine: his body is shown while the player is down there (dimmed or hidden by the darkness like anything else) and out of sight while he is not (nothing is moved).
+func _sync_mine_view() -> void:
+	var mine: MineInterior = MineInterior.at_point(c.position)
+	if mine == null:
+		return
+	if inside_room == null:
+		inside_room = mine
+	# never in rock: whatever put his feet off the floor (a load, a changed layout, a push) he is moved to the nearest floor
+	if not mine._foot_ok(c.position):
+		c.position = mine.snap_floor(c.position)
+		c.waypoints.clear()
+		_replan = 0.0
+	if mine.player_inside:
+		if not c.in_room or not c.visible:
+			c.in_room = true
+			c.set_body_visible(&"*", true)
+		if not mine.shown.has(c):
+			mine.shown.append(c)
+	elif c.visible or c.in_room:
+		mine.shown.erase(c)
+		c.hide_in_place()
+
+# Hungry or sleepy underground: the cell in hand is finished (at most MINE_FINISH_SECONDS), then what he holds goes where it belongs (the pickaxe into the toolbox, a carried thing to its place:
+# the usual tidying, which walks him out through the door), then he walks out. The meal or the bed starts when he is at the door.
+func _mine_needs_step(delta: float) -> void:
+	if not _mine_need_on:
+		_mine_need_on = true
+		_sleepy_time = 0.0
+		_sleepy_strikes = strikes
+	_sleepy_time += delta
+	# (worn out or starving: the cell in hand is left half dug - its progress is kept - and what he carries is set down; he goes at once)
+	var urgent: bool = c.rest.value <= 6.0 or c.hunger.value <= 3.0
+	if urgent and not carrying.is_empty():
+		drop_carry(true)
+	# (out of energy altogether: the walk to the toolbox would take a minute at his pace - the pickaxe is put down in front of the doorway, where the Hauler brings it back)
+	if c.rest.value <= 1.0 and tools.holding() and work_job != null and work_job.is_return:
+		work_job.release()
+		work_job = null
+		tools.drop(Vector2.INF, true)
+	if work_job != null and not work_job.is_return and work_job.has_method("finish_then_stop") and _sleepy_time < MINE_FINISH_SECONDS and not urgent:
+		status = _job_status(work_job)
+		if work_job.finish_then_stop(delta) or work_job.failed:
+			work_job.release()
+			work_job = null
+			waypoints_reset()
+		return
+	_tidy_step(delta, false, "Leaving the mine")
+	if work_job == null and not tools.holding() and carrying.is_empty() and not dragger.is_dragging():
+		_return_pocket_torches()
+		if not _leave_room_step(delta):
+			mine_needs = false
+			_mine_need_on = false
+
+# The torches he took along and did not use go back into a toolbox (the nearest with room); true when none are left in his pocket.
+func _return_pocket_torches() -> bool:
+	if pocket_torches <= 0:
+		return true
+	var box: Node2D = null
+	for b in get_tree().get_nodes_in_group("toolboxes"):
+		if is_instance_valid(b) and not b.is_carried() and (box == null or c.position.distance_squared_to(b.global_position) < c.position.distance_squared_to(box.global_position)):
+			box = b
+	if box == null:
+		return false
+	while pocket_torches > 0 and box.add_item(&"torch", 0):
+		pocket_torches -= 1
+	return pocket_torches <= 0
+
+# --- THE SHIP: going aboard ---------------------------------------------------------------------------------------------------------------
+# Colonist._tick_leaving sets `boarding` while the ship is docked, it is day and he wants to go (his wish, or the player's order). Like going to bed, nothing is
+# dropped: his hands are emptied first (a tool into the toolbox, a carried thing to its place), the job lets go of its claims, then he walks to the ship's gangway
+# and the ship takes him (ShipManager.board). A tool that cannot go back (no toolbox with room) keeps him ashore for a while ("Hands full"): never on the ground.
+var boarding: bool = false
+var board_blocked_until: float = 0.0
+
+func set_boarding(on: bool) -> void:
+	if on == boarding:
+		return
+	if on and _now() < board_blocked_until:
+		return
+	boarding = on
+	if on:
+		_sleepy_time = 0.0
+		_sleepy_strikes = strikes
+		new_target()
+	else:
+		waypoints_reset()
+
+func _hands_clear() -> bool:
+	return work_job == null and assist_cook == null and not tools.holding() and carrying.is_empty() and not dragger.is_dragging() and not tools.reserving()
+
+func _boarding_step(delta: float) -> void:
+	var ship: Node = c.colony.ship if c.colony != null else null
+	if ship == null or not ship.is_docked() or not c.wants_ship():
+		set_boarding(false)
+		return
+	_sleepy_time += delta
+	if not _hands_clear():
+		_tidy_step(delta, false, "Getting ready to leave")
+		if _sleepy_time >= SLEEPY_MAX_SECONDS and (tools.holding() or work_job != null):
+			fail("hands_full", "Hands full")
+			board_blocked_until = _now() + 30.0
+			set_boarding(false)
+		return
+	status = "Going to the ship"
+	if walk(ship.board_point(), delta):
+		ship.board(c)
+	elif unreachable:
+		board_blocked_until = _now() + 20.0
+		set_boarding(false)
 
 func tick(delta: float) -> void:
 	_prev_working = working
@@ -330,6 +470,17 @@ func tick(delta: float) -> void:
 	if sleepy:
 		_sleepy_step(delta)
 		return
+	if boarding:
+		_boarding_step(delta)
+		return
+	_sync_mine_view()
+	if mine_needs:
+		# (he is out of the mine only when his hands are free too: the pickaxe goes into the toolbox before the meal or the bed)
+		if in_mine() or tools.holding() or not carrying.is_empty() or work_job != null or dragger.is_dragging():
+			_mine_needs_step(delta)
+			return
+		mine_needs = false
+		_mine_need_on = false
 	# A job never starts while he holds a tool that is not its own (a hammer when the job is sawing, an axe when it is hauling): the tool goes back first, then
 	# the job is picked again.
 	if work_job != null and not work_job.is_return and not work_job.start_checked:
@@ -406,7 +557,8 @@ func work_allowed() -> bool:
 
 # From the colonist's idle states: is there work for him now (a job is picked and claimed)? Asked at most every 0.6 s.
 func try_take_work() -> bool:
-	if not c.orders.has_work() or not work_allowed() or c.colony == null or c.colony.job_board == null or _now() < _next_pick:
+	var shared: bool = c.colony != null and c.colony.anyone != null and not c.colony.anyone.orders.tasks.is_empty() and c.orders.stance == c.Orders.Stance.FREE
+	if not (c.orders.has_work() or shared) or not work_allowed() or c.colony == null or c.colony.job_board == null or _now() < _next_pick:
 		return false
 	_next_pick = _now() + 0.6
 	var j = c.colony.job_board.pick_for(c)
@@ -496,7 +648,7 @@ func held_name() -> String:
 	if not carrying.is_empty():
 		return "a %s" % String(carrying["kind"]).replace("_", " ")
 	if dragger.is_dragging():
-		return "a log"
+		return "a " + HeavyItem.name_of(dragger.heavy_kind()).to_lower()
 	return "nothing"
 
 # (A bug if it is ever needed: whatever he holds goes on the ground here.)
@@ -585,14 +737,14 @@ func waypoints_reset() -> void:
 
 # The room he really stands in (null outdoors).
 func room_here() -> Node2D:
-	if not BuildingInterior.is_interior_point(c.position):
-		return null
-	return BuildingInterior.room_at(get_tree(), c.position)
+	return Logistics.room_of(get_tree(), c.position)
 
 func _room_at(point: Vector2) -> Node2D:
-	if not BuildingInterior.is_interior_point(point):
-		return null
-	return BuildingInterior.room_at(get_tree(), point)
+	return Logistics.room_of(get_tree(), point)
+
+# Is he standing in the mine?
+func in_mine() -> bool:
+	return MineInterior.at_point(c.position) != null
 
 # One step along a path to `point`; true once he is there. `mult` is relative to his own (tired / wading) speed. The point may be in a
 # room of a building: then he walks to that building's door, goes in the way the eaters and sleepers do (the door sound; seen coming in
@@ -689,29 +841,37 @@ func on_room_closed(door: Vector2) -> void:
 	c.in_room = false
 	waypoints_reset()
 
+# The way to `point` from where he stands: over the floor cells in the mine (never through rock), the usual path outdoors and in a building's room.
+func _plan(point: Vector2) -> Array[Vector2]:
+	var mine: MineInterior = MineInterior.at_point(c.position)
+	if mine != null:
+		return mine.walk_path(c.position, point)
+	var path: Array[Vector2] = c._path_to(point)
+	# (The walls of a room are not obstacles: the places a path turns at are kept on the floor.)
+	var floor_room: Node2D = room_here()
+	if floor_room != null:
+		for i in path.size():
+			path[i] = floor_room.clamp_walk(path[i])
+	return path
+
 func _go_local(point: Vector2, delta: float, mult: float = 1.0) -> bool:
 	_replan -= delta
 	if _replan <= 0.0 or c.waypoints.is_empty():
 		_replan = 0.5
-		c.waypoints = c._path_to(point)
-		# (The walls of a room are not obstacles: the places a path turns at are kept on the floor.)
-		var floor_room: Node2D = room_here()
-		if floor_room != null:
-			for i in c.waypoints.size():
-				c.waypoints[i] = floor_room.clamp_walk(c.waypoints[i])
+		c.waypoints = _plan(point)
 		c._reset_stuck()
 	if c.waypoints.is_empty():
+		# (in the mine an empty way is no way over the floor: it fails like any walk that cannot get there)
+		if MineInterior.at_point(c.position) != null and c.position.distance_to(point) > 12.0:
+			stuck_events += 3
+			return false
 		return true
 	c.pose_walk()
 	var arrived: bool = c._follow_path(delta, mult)
 	if c._is_stuck(delta):
 		# Stuck behind something: plan again, and a little to the side.
 		stuck_events += 1
-		c.waypoints = c._path_to(point + Vector2(randf_range(-8.0, 8.0), randf_range(-8.0, 8.0)))
-		var floor_room2: Node2D = room_here()
-		if floor_room2 != null:
-			for i in c.waypoints.size():
-				c.waypoints[i] = floor_room2.clamp_walk(c.waypoints[i])
+		c.waypoints = _plan(point + Vector2(randf_range(-8.0, 8.0), randf_range(-8.0, 8.0)))
 		c._reset_stuck()
 	return arrived
 
@@ -795,6 +955,10 @@ func _follow_target(pp: Vector2, jitter: bool = false) -> Vector2:
 
 func _visit(delta: float, player: Node2D) -> void:
 	var b: Node2D = player.inside_building
+	# (the mine: he follows the player down and about the tunnels like anywhere else, over the floor cells)
+	if b is MineEntrance:
+		_follow_in_mine(delta, player, b)
+		return
 	if visiting != null and visiting != b:
 		_leave_visit()
 	if visiting == null and room_here() != null:
@@ -822,6 +986,35 @@ func _visit(delta: float, player: Node2D) -> void:
 	status = "Waiting inside"
 	if not player.transitioning and not c.in_room and is_instance_valid(visiting):
 		visiting.get_interior().show_colonist(c)
+
+# Following the player into the mine: through the doorway when he has gone in (not while he is crossing it), then near him on the floor.
+func _follow_in_mine(delta: float, player: Node2D, b: Node2D) -> void:
+	if visiting != null:
+		_leave_visit()
+	var room: Node2D = b.get_interior()
+	if room_here() != room:
+		if player.transitioning:
+			status = "Waiting for you outside the mine"
+			if c.position.distance_to(b.door_position() + Vector2(0.0, 14.0)) > 10.0:
+				go(b.door_position() + Vector2(0.0, 14.0), delta, c.colony.follow_catchup_multiplier)
+			else:
+				_stand()
+			return
+		status = "Following you in"
+		go(room.door_world(), delta, c.colony.follow_catchup_multiplier)
+		return
+	status = "Following you"
+	var pp: Vector2 = player.global_position
+	var d: float = c.position.distance_to(pp)
+	if d <= c.colony.follow_stop_px + 10.0:
+		_stand()
+		c.flip_h = pp.x < c.position.x
+		return
+	var away: Vector2 = (c.position - pp).normalized()
+	if away == Vector2.ZERO:
+		away = Vector2.DOWN
+	var spot: Vector2 = room.snap_floor(pp + away * (c.colony.follow_stop_px + _slack))
+	_go_local(spot, delta, c.colony.follow_catchup_multiplier if d > c.colony.follow_distance_px * 1.5 else 1.0)
 
 # Back out of the room he was in: at its door, awake and visible again.
 func _leave_visit() -> void:
@@ -884,6 +1077,18 @@ func _stay(delta: float) -> void:
 
 # True while the assist work takes his whole frame.
 func _assist(delta: float, player: Node2D) -> bool:
+	# In the mine with the player he digs the marked cells near him (the pickaxe from the toolbox, as the Miner does), else he stays near (the follow).
+	var with_me_in_mine: bool = player.inside_building is MineEntrance
+	if assist_cook != null and assist_cook.has_method("finish_then_stop") and not with_me_in_mine:
+		assist_cook.release()
+		assist_cook = null
+	if with_me_in_mine:
+		if assist_cook == null and _now() >= _next_pick:
+			_next_pick = _now() + 0.6
+			assist_cook = load("res://scripts/mine_jobs.gd").pick_assist(c, player)
+		if assist_cook != null:
+			return _run_assist_cook(delta)
+		return false
 	var log: Dictionary = player.work_log
 	var recent: bool = _now() - float(log["at"]) <= c.colony.assist_idle_seconds
 	# the Cook's chain: the step in hand is finished even when my work has stopped; a new one is taken only while I work
@@ -891,6 +1096,12 @@ func _assist(delta: float, player: Node2D) -> bool:
 		return _run_assist_cook(delta)
 	if recent and log["kind"] == &"cook" and job.is_empty():
 		assist_cook = load("res://scripts/cook_jobs.gd").pick(c)
+		if assist_cook != null:
+			return _run_assist_cook(delta)
+		return false
+	# (the player mends or makes a tool at the forge: he helps with the next one - the same slot as the Cook's chain holds his step)
+	if recent and log["kind"] == &"smith" and job.is_empty():
+		assist_cook = load("res://scripts/smith_jobs.gd").pick(c)
 		if assist_cook != null:
 			return _run_assist_cook(delta)
 		return false
@@ -1161,6 +1372,8 @@ func _strike(player: Node2D) -> void:
 	strikes += 1
 	if WorkActions.tool_of(job["kind"]) != &"":
 		tools.touch()
+	# one action tick of wear (tool_wear.gd), exactly as in WorkJob.swing
+	tools.wear(job["kind"])
 	if finished:
 		_end_job()
 

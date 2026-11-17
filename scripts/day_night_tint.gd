@@ -31,5 +31,5 @@ func _process(_delta: float) -> void:
 	var strength: float = 1.0
 	var player: Node = get_tree().get_first_node_in_group("player")
 	if player != null and player.get("inside_building") != null:
-		strength = interior_tint_strength
+		strength = 0.0 if player.inside_building is MineEntrance else interior_tint_strength
 	color = Color.WHITE.lerp(night_tint(), _clock.darkness() * strength)

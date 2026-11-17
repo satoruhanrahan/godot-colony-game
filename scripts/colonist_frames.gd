@@ -35,6 +35,8 @@ static func build() -> SpriteFrames:
 		for name in own.get_animation_names():
 			if not out.has_animation(name):
 				_copy(own, out, name)
+	# (the Smith's, the quarrying and mining pictures and the pickaxe carry, from the player's art files when the frames do not have them yet)
+	CharacterAnimator.ensure_extra_art(out)
 	return out
 
 static func _copy(from: SpriteFrames, to: SpriteFrames, name: StringName) -> void:

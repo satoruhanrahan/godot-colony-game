@@ -165,13 +165,13 @@ func _ready() -> void:
 	backdrop.color = backdrop_color
 	backdrop.position = camera_centre - Vector2(450, 350)
 	backdrop.size = Vector2(900, 700)
-	backdrop.z_index = -10
+	backdrop.z_index = DrawLayers.GROUND
 	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(backdrop)
 	room_sprite = Sprite2D.new()
 	room_sprite.centered = false
 	room_sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	room_sprite.z_index = -5
+	room_sprite.z_index = DrawLayers.GROUND_DECOR
 	if room_texture != null:
 		room_sprite.texture = room_texture
 	elif ResourceLoader.exists(ROOM_TEXTURE_PATH):
@@ -179,7 +179,7 @@ func _ready() -> void:
 	add_child(room_sprite)
 	stock_label = Label.new()
 	stock_label.visible = false
-	stock_label.z_index = 100
+	stock_label.z_index = DrawLayers.LABELS
 	stock_label.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	stock_label.size = Vector2(90, 12)
 	stock_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -191,7 +191,7 @@ func _ready() -> void:
 	Ui.adopt(stock_label)
 	decals = Node2D.new()
 	decals.name = "Decals"
-	decals.z_index = -4
+	decals.z_index = DrawLayers.GROUND_DECOR + 1
 	add_child(decals)
 
 # --- The stock of a Storage, drawn ------------------------------------------------------------------------

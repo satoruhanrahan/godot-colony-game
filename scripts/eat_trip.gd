@@ -458,6 +458,9 @@ func _find_ripe_bush():
 		var spot: Vector2 = candidate.pick_spot()
 		if Footprints.rect_blocked(get_tree(), Rect2(spot - Vector2(4, 2), Vector2(8, 4))):
 			continue
+		# (a bush on the beach whose picking spot is in the ocean cannot be reached: not even tried)
+		if WaterMap.active and WaterMap.is_ocean(WaterMap.tile_of(spot)):
+			continue
 		var d: float = who.position.distance_to(candidate.global_position)
 		if d < best_distance:
 			best_distance = d

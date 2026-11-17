@@ -8,6 +8,12 @@ extends Sprite2D
 
 # The group that says what it is: "hammers", "shovels" or "axes".
 @export var tool_group: StringName = &"hammers"
+# How much is left of it (tool_wear.gd): -1 = new (at its maximum).
+@export var durability: int = -1
+
+# The kind of tool it is ("hammer", "shovel", "axe").
+func tool_kind() -> StringName:
+	return {&"hammers": &"hammer", &"shovels": &"shovel", &"axes": &"axe"}.get(tool_group, &"hammer")
 
 func _ready() -> void:
 	add_to_group(tool_group)

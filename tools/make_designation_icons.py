@@ -1,5 +1,5 @@
 """Generates the small designation icons (placeholders) into res://ui/: designation_axe.png (a tree marked to be chopped),
-designation_hammer.png (a blueprint assigned to be built), designation_saw.png (the pit saw assigned). Each is drawn on a small
+designation_hammer.png (a blueprint assigned to be built), designation_saw.png (the pit saw assigned), designation_pickaxe.png (a boulder marked to be quarried). Each is drawn on a small
 grid, enlarged 2x with nearest, with a dark outline so it reads on any ground. Never overwrites a file that exists (draw your own
 and drop it in with the same name).
 
@@ -54,6 +54,18 @@ SAW = [
     "..........",
     "..........",
 ]
+PICKAXE = [
+    "..........",
+    "..SSSSS...",
+    ".SSS..SS..",
+    "S.....WSS.",
+    "......W.S.",
+    ".....W....",
+    "....W.....",
+    "...W......",
+    "..W.......",
+    "..........",
+]
 PALETTE = {"S": STEEL, "W": WOOD, "H": STEEL_D, "T": STEEL_D}
 
 def draw(rows, name):
@@ -85,3 +97,4 @@ if __name__ == "__main__":
     draw(AXE, "designation_axe.png")
     draw(HAMMER, "designation_hammer.png")
     draw(SAW, "designation_saw.png")
+    draw(PICKAXE, "designation_pickaxe.png")

@@ -17,7 +17,7 @@ offset = Vector2(0, -10)
 
 [node name="CountLabel" type="Label" parent="."]
 visible = false
-z_index = 100
+z_index = 20
 texture_filter = 1
 offset_left = -40.0
 offset_top = -31.0

@@ -502,6 +502,87 @@ def ui_close(rng):
     return x
 
 
+
+# --- the ship and the post ---
+
+def letter_chime(rng):
+    """A small bell for a letter arriving: a struck metal body (partials at the usual bell ratios, the highest dying first), a soft knock at the start."""
+    n = T(1.1)
+    f = rng.uniform(980, 1060)
+    x = modes(rng, n, [f, f * 2.0, f * 2.76, f * 5.4], [0.55, 0.32, 0.2, 0.09], [1.0, 0.5, 0.35, 0.15], 0.004)
+    x = x * np.minimum(1.0, times(n) / 0.002)
+    put(x, burst(rng, T(0.03), 2200, 7000, 0.001, 0.01, 2), 0.0, 0.25)
+    return x
+
+
+def reveal_chime(rng):
+    """A short warm two-note bell for something new being learned (an unlock reveal): a struck bell, then a fifth above it a moment later."""
+    n = T(1.4)
+    f = rng.uniform(520, 560)
+    x = modes(rng, n, [f, f * 2.0, f * 2.76, f * 4.1], [0.5, 0.3, 0.16, 0.07], [1.1, 0.6, 0.4, 0.2], 0.004)
+    x = x * np.minimum(1.0, times(n) / 0.002)
+    y = modes(rng, n, [f * 1.5, f * 3.0, f * 4.14], [0.5, 0.26, 0.1], [1.0, 0.5, 0.3], 0.004)
+    put(x, y * np.minimum(1.0, times(n) / 0.002), 0.16, 0.9)
+    return x
+
+
+def ship_horn(rng):
+    """A low ship's horn heard from the shore: a slow-rising low body with a little breath noise in it, fading out."""
+    n = T(1.6)
+    t = times(n)
+    f = rng.uniform(96, 108)
+    tone = np.sin(2 * np.pi * f * t) + 0.5 * np.sin(2 * np.pi * f * 2 * t + 0.4) + 0.25 * np.sin(2 * np.pi * f * 3 * t + 1.1)
+    shape = np.minimum(1.0, t / 0.25) * np.exp(-np.maximum(0.0, t - 0.7) / 0.35)
+    breath = band(noise(rng, n), 200, 900, 2) * 0.12
+    return (tone * 0.8 + breath) * shape
+
+
+
+# --- the ocean ---
+
+def _swell(n, centre, rise, fall, amp):
+    """One swell: it builds over `rise` seconds to a peak at `centre` and ebbs over `fall` seconds; the loop wraps round (the part past the end comes in at the start)."""
+    t = times(n)
+    length = n / RATE
+    out = np.zeros(n)
+    for shift in (-length, 0.0, length):
+        d = t - (centre + shift)
+        up = np.where(d < 0, np.sin(np.clip(1.0 + d / rise, 0.0, 1.0) * np.pi * 0.5) ** 2, 0.0)
+        down = np.where(d >= 0, np.exp(-d / (fall * 0.42)) * np.clip(1.0 - d / (fall * 2.2), 0.0, 1.0), 0.0)
+        out += amp * (up + down)
+    return out
+
+
+def ocean_loop(rng):
+    """Soft, slow surf for the coast: low swells of band-limited noise (nothing above about 1.4 kHz, so no hiss) that build and ebb every 6 to 13 seconds, never at a steady
+    level, with a hushed wash after the bigger swells and a faint, very low rumble; 50 seconds long with the ends blended so it loops without a seam."""
+    length = 50.0
+    fade = T(2.5)
+    n = T(length) + fade
+    t = times(n)
+    body_noise = band(noise(rng, n), 45, 380, 2)
+    wash_noise = band(noise(rng, n), 260, 1300, 2)
+    swells = np.zeros(n)
+    wash = np.zeros(n)
+    pos = rng.uniform(0.5, 4.0)
+    while pos < length + 6.0:
+        rise = rng.uniform(2.2, 4.2)
+        fall = rng.uniform(3.4, 6.5)
+        amp = rng.uniform(0.35, 1.0)
+        swells += _swell(n, pos, rise, fall, amp)
+        # the wash comes as the swell eases back, softer and later
+        wash += _swell(n, pos + rise * 0.8 + rng.uniform(0.3, 1.2), rise * 0.7, fall * 1.1, amp * rng.uniform(0.25, 0.6))
+        pos += rng.uniform(5.5, 11.5)
+    rumble = band(noise(rng, n), 25, 90, 2)
+    x = body_noise * (0.10 + 0.9 * np.clip(swells, 0.0, 1.4)) + wash_noise * np.clip(wash, 0.0, 1.0) * 0.45 + rumble * 0.25 * (0.4 + np.clip(swells, 0.0, 1.0))
+    x = x / max(1e-9, np.max(np.abs(x)))
+    # a seam-free loop: the extra tail is faded in over the start
+    y = x[: n - fade].copy()
+    up = np.linspace(0.0, 1.0, fade)
+    y[:fade] = y[:fade] * up + x[n - fade:] * (1.0 - up)
+    return y
+
+
 # --- footsteps (v1 = left foot, a little brighter; v2 = right foot, a little darker; v3 = a neutral spare) and the toolbox ---
 
 def _foot(rng, v, lo, hi, tau, body_f, body_tau, grit=0.0, attack=0.004):
@@ -587,6 +668,44 @@ def thresh_done(rng):
     return x
 
 
+def pick_stone(rng):
+    """A pickaxe on rock underground: a dull, short knock (low body, a little grit, no sharp click)."""
+    n = T(0.22)
+    f = rng.uniform(260, 340)
+    x = modes(rng, n, [f, f * 1.9, f * 3.1], [0.03, 0.018, 0.01], [1.0, 0.45, 0.2], 0.04)
+    x += 0.7 * burst(rng, n, 90, 420, 0.0005, 0.02)
+    x += 0.35 * burst(rng, n, 1200, 3800, 0.0004, 0.004)
+    return x
+
+
+def rock_crumble(rng):
+    """A cell of rock giving way: a low thump and a patter of falling grit."""
+    n = T(0.7)
+    x = 0.9 * burst(rng, n, 60, 260, 0.002, 0.07)
+    x += 0.6 * grains(rng, n, 26, 0, 0, 0.004, 0.015, 0.45, 0.02, (0.2, 0.7), 400, 2600)
+    put(x, burst(rng, T(0.2), 150, 900, 0.004, 0.05), 0.0, 0.6)
+    return x
+
+
+def cave_drip(rng):
+    """A soft, irregular drip: a tiny resonant drop and a faint wet tick (quiet; played at random while underground)."""
+    n = T(0.45)
+    f = rng.uniform(800, 1400)
+    x = modes(rng, n, [f, f * 1.5], [0.035, 0.02], [1.0, 0.4], 0.05)
+    x += 0.25 * burst(rng, n, 1500, 5000, 0.0008, 0.01)
+    put(x, 0.35 * modes(rng, T(0.2), [f * 0.8], [0.05], [1.0], 0.05), 0.12, 0.5)
+    return x
+
+
+def step_stone(rng, v):
+    """A step on bare stone floor: slightly hollow (a low resonance), a short scuff."""
+    n = T(0.2)
+    f = rng.uniform(130, 170) * {1: 1.08, 2: 0.93, 3: 1.0}[v]
+    x = modes(rng, n, [f, f * 2.1, f * 3.4], [0.06, 0.03, 0.015], [1.0, 0.5, 0.2])
+    x += 0.5 * burst(rng, n, 700, 2800, 0.001, 0.01) + 0.4 * burst(rng, n, 70, 260, 0.001, 0.02)
+    return x
+
+
 # name -> (function, variants)   (loops and long ambience make 1 file)
 SOUNDS = {
     "blueprint_place": (blueprint_place, VARIANTS), "hammer_hit": (hammer_hit, VARIANTS), "chop_hit": (chop_hit, VARIANTS),
@@ -598,10 +717,10 @@ SOUNDS = {
     "grind_done": (grind_done, VARIANTS), "knead": (knead, VARIANTS), "knead_done": (knead_done, VARIANTS),
     "bake_done": (bake_done, VARIANTS), "build_complete": (build_complete, VARIANTS), "bed_make": (bed_make, VARIANTS),
     "bed_break": (bed_break, VARIANTS), "eat": (eat, VARIANTS), "eat_bread": (eat_bread, VARIANTS), "scoop": (scoop, VARIANTS),
-    "pour": (pour, VARIANTS), "splash": (splash, VARIANTS), "step_grass": (step_grass, VARIANTS), "step_dirt": (step_dirt, VARIANTS), "step_wood": (step_wood, VARIANTS), "step_water": (step_water, VARIANTS), "ui_hover": (ui_hover, VARIANTS), "toolbox_open": (toolbox_open, VARIANTS), "toolbox_close": (toolbox_close, VARIANTS), "toolbox_lift": (toolbox_lift, VARIANTS), "toolbox_set": (toolbox_set, VARIANTS), "thresh_rustle": (thresh_rustle, VARIANTS), "thresh_done": (thresh_done, VARIANTS), "ui_click": (ui_click, VARIANTS), "ui_open": (ui_open, VARIANTS), "ui_close": (ui_close, VARIANTS), "saw_loop": (saw_loop, VARIANTS), "water_loop": (water_loop, 1),
+    "pour": (pour, VARIANTS), "splash": (splash, VARIANTS), "step_grass": (step_grass, VARIANTS), "step_dirt": (step_dirt, VARIANTS), "step_wood": (step_wood, VARIANTS), "step_water": (step_water, VARIANTS), "step_stone": (step_stone, VARIANTS), "pick_stone": (pick_stone, VARIANTS), "rock_crumble": (rock_crumble, VARIANTS), "cave_drip": (cave_drip, VARIANTS), "ui_hover": (ui_hover, VARIANTS), "toolbox_open": (toolbox_open, VARIANTS), "toolbox_close": (toolbox_close, VARIANTS), "toolbox_lift": (toolbox_lift, VARIANTS), "toolbox_set": (toolbox_set, VARIANTS), "thresh_rustle": (thresh_rustle, VARIANTS), "thresh_done": (thresh_done, VARIANTS), "ui_click": (ui_click, VARIANTS), "ui_open": (ui_open, VARIANTS), "letter_chime": (letter_chime, VARIANTS), "reveal_chime": (reveal_chime, VARIANTS), "ocean_loop": (ocean_loop, 1), "ship_horn": (ship_horn, 1), "ui_close": (ui_close, VARIANTS), "saw_loop": (saw_loop, VARIANTS), "water_loop": (water_loop, 1),
 }
-STEP_SOUNDS = ("step_grass", "step_dirt", "step_wood", "step_water")
-LOOP_PEAK_DB = {"step_grass": -20.0, "step_dirt": -18.0, "step_wood": -18.0, "step_water": -18.0, "saw_loop": -14.0, "water_loop": -14.0, "ui_hover": -26.0, "ui_click": -22.0, "ui_open": -22.0, "ui_close": -22.0}
+STEP_SOUNDS = ("step_grass", "step_dirt", "step_wood", "step_water", "step_stone")
+LOOP_PEAK_DB = {"ocean_loop": -22.0, "step_grass": -20.0, "step_dirt": -18.0, "step_wood": -18.0, "step_water": -18.0, "step_stone": -18.0, "cave_drip": -26.0, "saw_loop": -14.0, "water_loop": -14.0, "ui_hover": -26.0, "ui_click": -22.0, "ui_open": -22.0, "ui_close": -22.0}
 
 
 # --- writing, with the manifest ------------------------------------------------------------------------------------

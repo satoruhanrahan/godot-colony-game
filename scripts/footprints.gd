@@ -84,13 +84,29 @@ static func segment_hits_rect(a: Vector2, b: Vector2, r: Rect2) -> bool:
 static func path_around(obstacles: Array[Rect2], from: Vector2, to: Vector2, margin: float) -> Array[Vector2]:
 	# Where the straight walk would enter deep water, the route goes through the water grid first (so across a ford)
 	# and each leg of it is then routed round the obstacles as usual.
-	if not WaterMap.active or WaterMap.line_clear(from, to, 4.0):
+	if not WaterMap.active:
 		return _path_around_plain(obstacles, from, to, margin)
+	if WaterMap.line_clear(from, to, 4.0):
+		# (the straight line is clear of the ocean, but the legs the obstacles add round it need not be: they are checked)
+		return _water_safe(_path_around_plain(obstacles, from, to, margin), from)
 	var out: Array[Vector2] = []
 	var cur: Vector2 = from
 	for waypoint in WaterMap.route(from, to):
 		out.append_array(_path_around_plain(obstacles, cur, waypoint, margin))
 		cur = waypoint
+	return _water_safe(out, from)
+
+# Every leg of a path that would cross the ocean is replaced by the water router's way round it.
+static func _water_safe(points: Array[Vector2], from: Vector2) -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	var cur: Vector2 = from
+	for wp in points:
+		if WaterMap.line_clear(cur, wp, 4.0):
+			out.append(wp)
+		else:
+			for r in WaterMap.route(cur, wp):
+				out.append(r)
+		cur = out[out.size() - 1] if not out.is_empty() else wp
 	return out
 
 static func _path_around_plain(obstacles: Array[Rect2], from: Vector2, to: Vector2, margin: float) -> Array[Vector2]:

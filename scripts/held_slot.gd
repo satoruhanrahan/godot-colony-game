@@ -1,7 +1,7 @@
 extends Control
 
 # The held-item slot in the bottom-left of the HUD: what the MainCharacter holds (a plank, the saw
-# blade, a tool - hammer, shovel or axe - or a dragged log), as its icon and name. The
+# blade, a tool - hammer, shovel or axe - or a dragged heavy item: a log or a large stone, each by its own id), as its icon and name. The
 # "Q / right-click: drop" line shows only while he holds something and only for his first few drops
 # (drop_hint_count); after that just the icon and the name. With empty hands the empty slot is shown
 # faintly (empty_opacity) with no text. It keeps showing what he holds while he works. It is only a
@@ -30,8 +30,12 @@ const Items = preload("res://scripts/items.gd")
 @onready var player = get_node("../../..")
 
 var _held: String = "?"
+var _dur_text: String = ""
 var _hint_on: bool = true
 var _icon: TextureRect
+# The durability bar along the bottom of the icon well (only for a tool that wears): plain green, yellow under 40 %, red at the repair line (15 %) and under.
+var _bar_back: ColorRect
+var _bar_fill: ColorRect
 var _name_label: Label
 var _hint_label: Label
 var _used_rects: Dictionary = {}
@@ -55,6 +59,19 @@ func _ready() -> void:
 	_icon.stretch_mode = TextureRect.STRETCH_SCALE
 	_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	add_child(_icon)
+	_bar_back = ColorRect.new()
+	_bar_back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bar_back.color = Color(0, 0, 0, 0.85)
+	_bar_back.position = Vector2(3, 1.0 + icon_box - 5.0)
+	_bar_back.size = Vector2(icon_box - 2.0, 4.0)
+	_bar_back.visible = false
+	add_child(_bar_back)
+	_bar_fill = ColorRect.new()
+	_bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bar_fill.position = Vector2(4, 1.0 + icon_box - 4.0)
+	_bar_fill.size = Vector2(icon_box - 4.0, 2.0)
+	_bar_fill.visible = false
+	add_child(_bar_fill)
 	# (The text is the UI's, crisp at the window's resolution: its labels are in the text layer and follow this slot.)
 	_name_label = Ui.screen_label("small")
 	_hint_label = Ui.screen_label("small", Color(0.78, 0.74, 0.64))
@@ -83,6 +100,20 @@ func _process(_delta: float) -> void:
 	_name_label.modulate.a = modulate.a
 	_hint_label.modulate.a = modulate.a
 	var held: String = String(player.held_item())
+	# (a toolbox he carries with someone is held too: the slot names it)
+	if held == "" and player.hands.is_carrying_together():
+		held = "toolbox"
+	# (a tool that wears shows how much is left: "Axe 63%"; the slot redraws when that number changes)
+	var wear_kind: StringName = StringName(held) if held != "blade" else &"saw_blade"
+	var wears: bool = ToolWear.tracks(wear_kind) and held != ""
+	_dur_text = (" %d%%%s" % [ToolWear.percent(wear_kind, player.hands.durability), ToolWear.wear_note(wear_kind, player.hands.durability)]) if ToolWear.tracks(wear_kind) else ""
+	# the little durability bar by the icon
+	_bar_back.visible = wears
+	_bar_fill.visible = wears
+	if wears:
+		var share: float = ToolWear.fraction(wear_kind, player.hands.durability)
+		_bar_fill.size.x = maxf(0.0, (icon_box - 4.0) * share)
+		_bar_fill.color = ToolWear.bar_color(wear_kind, player.hands.durability)
 	if held == "bundle":
 		held = "hay" if player.bundle_is_hay() else "grass"
 	if held == "basket":
@@ -92,12 +123,17 @@ func _process(_delta: float) -> void:
 	if held == "bucket":
 		held = "bucket:%d" % player.held_scoops
 	var hint_on: bool = player.drops_made < drop_hint_count
+	held += _dur_text
 	if held != _held or hint_on != _hint_on:
 		_hint_on = hint_on
 		_show(held)
 
 func _show(held: String) -> void:
 	_held = held
+	# (the condition rides on the key, after a space: "axe 63%")
+	var split: int = held.find(" ")
+	if split >= 0:
+		held = held.substr(0, split)
 	if held.begins_with("basket"):
 		var clock: Node = get_tree().get_first_node_in_group("game_clock")
 		_show_item("Basket %d/%d" % [player.basket_berries, clock.basket_capacity if clock != null else 6], ICON_BASKET)
@@ -112,10 +148,12 @@ func _show(held: String) -> void:
 		_show_item(Items.name_of(StringName(held)), Items.texture(StringName(held)))
 		return
 	match held:
+		"toolbox":
+			_show_item("Toolbox", load("res://sprites/toolbox.png") if ResourceLoader.exists("res://sprites/toolbox.png") else null)
 		"berry":
 			_show_item("Berry", ICON_BERRY)
 		"log":
-			_show_item("Log", ICON_LOG)
+			_show_item(HeavyItem.name_of(&"log"), ICON_LOG)
 		"plank":
 			_show_item("Plank", ICON_PLANK)
 		"blade":
@@ -143,7 +181,7 @@ func _show_item(item_name: String, texture: Texture2D) -> void:
 	if texture == null:
 		size.x = icon_box + 4.0
 		return
-	_name_label.text = item_name
+	_name_label.text = item_name + _dur_text
 	_hint_label.text = "Q / right-click: drop"
 	var text_x: float = icon_box + 7.0
 	var art: float = float(Ui.art_scale())

@@ -1,0 +1,28 @@
+[gd_resource type="Resource" script_class="BuildingType" format=3]
+
+[ext_resource type="Script" path="res://scripts/building_type.gd" id="1"]
+[ext_resource type="Texture2D" path="res://sprites/forge.png" id="2"]
+[ext_resource type="PackedScene" path="res://scenes/Forge.tscn" id="3"]
+
+[resource]
+script = ExtResource("1")
+type_name = "Forge"
+category = "Workshop"
+description = "A hearth with an anvil: mend worn tools with iron and branches, and make new ones from iron ingots. Needs large stones from a boulder."
+unlock_requirement = "none"
+texture = ExtResource("2")
+sprite_offset = Vector2(6, -12)
+BUILD_HITS = 6
+built_scene = ExtResource("3")
+cost_label = "4 large stone 2 branch"
+plank_cost = 0
+cost_type = "items"
+build_time = 8.0
+capacity = 0
+door_offset = Vector2(0, 4)
+footprint = Vector2i(1, 1)
+base_size = Vector2(28, 8)
+materials = {
+"branch": 2,
+"large_stone": 4
+}

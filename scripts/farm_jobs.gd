@@ -11,9 +11,13 @@ extends RefCounted
 # first (all its cells, nearest first), then the next phase's item is fetched (the previous one goes back to the toolbox first). A phase that cannot
 # be done (no hoe, no seeds, no water) says why once and is left alone for farm_skip_seconds while the others go on.
 #
-# SEEDS: from the seed bag (toolbox, crate or lying about). With no seeds in stock he threshes a sheaf into the bag (thresh_presses presses, thresh_seeds_per_sheaf
-# seeds, as the player's), but only while the sheaves in stock (lying about + in crates) are more than Colony.farm_seed_reserve.
-# Grinding and cooking are not his: sheaves and seeds are stored for later.
+# SEEDS: from the seed bag (toolbox, crate or lying about). He keeps enough seed for the next sowing of his zones: the SEED TARGET = the cells that still have to be tilled or
+# sown x SEEDS_PER_SOW + Colony.farm_seed_buffer (never more than the bags in the colony can hold: a bag holds seed_bag_capacity). While the seeds in stock are below the target and
+# sheaves are in stock (lying about or in a crate) he THRESHES first (a "seed" job, before he sows more; thresh_presses presses a sheaf, thresh_seeds_per_sheaf seeds, as the
+# players), sheaf by sheaf, until the stock reaches the target and no further. Colony.farm_seed_reserve is the number of sheaves he leaves un-threshed for the Cooks bread: he
+# threshes only while more than that many sheaves are in stock - except when there is NO seed at all (an empty field is worse than no bread): then one sheaf of the reserve is
+# threshed too, and he sows what he has. With no seed and no sheaf he says "No seeds" once and carries on with the other work.
+# Grinding and cooking are not his: the sheaves he does not need are left for the Cook.
 
 const WorkJobs = preload("res://scripts/work_jobs.gd")
 const Logistics = preload("res://scripts/logistics.gd")
@@ -23,7 +27,12 @@ const Items = preload("res://scripts/items.gd")
 const WaterMap = preload("res://scripts/water_map.gd")
 
 const PHASES: Array[StringName] = [&"harvest", &"water", &"sow", &"till"]
-const ITEM_OF: Dictionary = {&"harvest": &"sickle", &"water": &"bucket", &"sow": &"seed_bag", &"till": &"hoe"}
+const ITEM_OF: Dictionary = {&"harvest": &"sickle", &"water": &"bucket", &"sow": &"seed_bag", &"till": &"hoe", &"seed": &"seed_bag"}
+# The phase of threshing for seed (a job of its own, not tied to a cell) and the seeds one cell takes.
+const SEED: StringName = &"seed"
+const SEEDS_PER_SOW: int = 1
+# Where in the order the seed job stands: after watering, before sowing.
+const ORDER: Array[StringName] = [&"harvest", &"water", &"seed", &"sow", &"till"]
 # The work (WorkActions.seconds / CharacterAnimator.work_cycle) each phase swings.
 const SWING_OF: Dictionary = {&"harvest": &"harvest", &"water": &"water", &"sow": &"sow", &"till": &"till"}
 const NO_WATER: Vector2i = Vector2i(-9999, -9999)
@@ -104,9 +113,77 @@ static func sheaves_in_stock(tree: SceneTree) -> int:
 		n += crate.count_of(&"wheat_sheaf")
 	return n
 
-# May he thresh one more sheaf? Only while more than the reserve stays in stock.
+# May he thresh one more sheaf? Only while more than the reserve (the breads share) stays in stock - except with no seed at all and cells waiting to be sown: an empty field is worse than no bread.
 static func may_thresh(tree: SceneTree, colonist) -> bool:
-	return sheaves_in_stock(tree) > colonist.colony.farm_seed_reserve
+	var sheaves: int = sheaves_in_stock(tree)
+	if sheaves <= 0:
+		return false
+	if sheaves > colonist.colony.farm_seed_reserve:
+		return true
+	return seeds_in_stock(tree, colonist.order_ai) <= 0 and unsown_cells(tree) > 0
+
+# The cells of the zones that still have to be tilled or sown (not those growing, ripe, or already sown).
+static func unsown_cells(tree: SceneTree) -> int:
+	var m: Node2D = plots(tree)
+	var n: int = 0
+	for cell in m.farm_cells.keys():
+		if m.can_farm(cell) != "" and not m.has_plot(cell):
+			continue
+		var need: StringName = cell_need(m, cell)
+		if need == &"till" or need == &"sow":
+			n += 1
+	return n
+
+# How many seeds the colony's seed bags can hold (a bag holds seed_bag_capacity; one that was filled beyond that keeps what it has).
+static func seed_room(tree: SceneTree, ai) -> int:
+	var cap: int = FoodConfig.cfg().seed_bag_capacity
+	var room: int = 0
+	var bags: int = 0
+	if ai.tools.held == &"seed_bag":
+		bags += 1
+		room += maxi(cap, ai.hands.amount)
+	for box in tree.get_nodes_in_group("toolboxes"):
+		for e in box.contents:
+			if e["kind"] == &"seed_bag":
+				bags += 1
+				room += maxi(cap, int(e["amount"]))
+	for item in tree.get_nodes_in_group("ground_items"):
+		if item.kind == &"seed_bag" and not item.is_queued_for_deletion() and not _on_table(item):
+			bags += 1
+			room += maxi(cap, item.amount())
+	for crate in tree.get_nodes_in_group("crates"):
+		for sd in crate.bags:
+			bags += 1
+			room += maxi(cap, int(sd))
+	return room if bags > 0 else 0
+
+# The seed he wants in stock: one seed per cell still to be sown, plus the buffer - never more than the bags can hold.
+static func seed_target(tree: SceneTree, colonist) -> int:
+	var want: int = unsown_cells(tree) * SEEDS_PER_SOW + colonist.colony.farm_seed_buffer
+	return mini(want, seed_room(tree, colonist.order_ai))
+
+# Is there a seed bag he can thresh into (held, in a toolbox or lying about) with room for one more sheafs seeds?
+static func bag_with_room(tree: SceneTree, ai) -> bool:
+	var cfg: Resource = FoodConfig.cfg()
+	var cap: int = cfg.seed_bag_capacity
+	var per: int = cfg.thresh_seeds_per_sheaf
+	if ai.tools.held == &"seed_bag":
+		return ai.hands.amount + per <= cap
+	for box in tree.get_nodes_in_group("toolboxes"):
+		for e in box.contents:
+			if e["kind"] == &"seed_bag" and int(e["amount"]) + per <= cap:
+				return true
+	for item in tree.get_nodes_in_group("ground_items"):
+		if item.kind == &"seed_bag" and not item.is_queued_for_deletion() and not _on_table(item) and item.amount() + per <= cap:
+			return true
+	return false
+
+# Does he thresh for seed now: the stock is below the target, sheaves may be threshed, and a bag has room.
+static func needs_seed_job(tree: SceneTree, colonist) -> bool:
+	var ai = colonist.order_ai
+	if seeds_in_stock(tree, ai) >= seed_target(tree, colonist):
+		return false
+	return may_thresh(tree, colonist) and bag_with_room(tree, ai)
 
 # Can the sowing be done at all: seeds in stock, or a bag and sheaves above the reserve to thresh.
 static func sow_possible(tree: SceneTree, colonist) -> bool:
@@ -145,12 +222,24 @@ static func pick(colonist) -> RefCounted:
 	# the order he tries the phases in: the one of the item in his hands first, then the priority order
 	var order: Array = []
 	var hp: StringName = held_phase(ai)
+	if hp == &"sow":
+		# (the seed bag in his hands: threshing for seed comes before sowing more)
+		order.append(SEED)
 	if hp != &"":
 		order.append(hp)
-	for p in PHASES:
+	for p in ORDER:
 		if not order.has(p):
 			order.append(p)
 	for p in order:
+		if p == SEED:
+			# threshing for seed: a job of its own, tied to no cell
+			if not skipped(ai, SEED) and needs_seed_job(tree, colonist):
+				var seed_job: FarmJob = FarmJob.new()
+				seed_job.setup(colonist, {}, &"farmer")
+				seed_job.init_cell(SEED, Vector2i(-1, -1), m)
+				if seed_job.claim(colonist):
+					return seed_job
+			continue
 		var cells: Array = by_phase[p]
 		# the sheaves lying about are carried away once the harvesting is done (before anything is watered)
 		if p == &"harvest" and cells.is_empty():
@@ -223,7 +312,7 @@ class FarmJob extends WorkJobs.WorkJob:
 		return ITEM_OF[k]
 
 	func claim(colonist) -> bool:
-		if not m.claim_cell(cell, colonist):
+		if kind != SEED and not m.claim_cell(cell, colonist):
 			return false
 		claimed_by = colonist
 		phase = "get"
@@ -239,7 +328,8 @@ class FarmJob extends WorkJobs.WorkJob:
 			"crate":
 				return "Fetching a %s from the crate" % ("seed bag" if _crate_what == &"bag" else "sheaf")
 			"seeds", "thresh":
-				return "Threshing wheat for seed"
+				var lib = _farm_lib()
+				return "Threshing for seed (%d of %d)" % [lib.seeds_in_stock(c.get_tree(), ai), lib.seed_target(c.get_tree(), c)]
 			"fill":
 				return "Filling the bucket at the creek"
 		match kind:
@@ -254,7 +344,7 @@ class FarmJob extends WorkJobs.WorkJob:
 	func release() -> void:
 		if _hidden:
 			_come_out()
-		if m != null and is_instance_valid(m):
+		if m != null and is_instance_valid(m) and kind != SEED:
 			m.release_cell(cell, c)
 		if _sheaf != null and is_instance_valid(_sheaf):
 			_sheaf.set_meta(&"claimed_by", null)
@@ -262,6 +352,8 @@ class FarmJob extends WorkJobs.WorkJob:
 
 	# The cell must still need what this job does (the player may have tilled it meanwhile).
 	func _still_needed() -> bool:
+		if kind == SEED:
+			return _farm_lib().needs_seed_job(c.get_tree(), c) or phase == "crate" or phase == "thresh"
 		return cell_need_of(cell) == kind and (m.can_farm(cell) == "" or m.has_plot(cell))
 
 	func _skip_phase(seconds: float = -1.0) -> bool:
@@ -328,7 +420,9 @@ class FarmJob extends WorkJobs.WorkJob:
 
 	func _after_get() -> void:
 		new_target()
-		if kind == &"sow" and ai.hands.amount <= 0:
+		if kind == SEED:
+			phase = "thresh"
+		elif kind == &"sow" and ai.hands.amount <= 0:
 			phase = "seeds"
 		elif kind == &"water" and ai.hands.amount <= 0:
 			phase = "fill"
@@ -428,13 +522,19 @@ class FarmJob extends WorkJobs.WorkJob:
 		if ai.tools.held != &"seed_bag":
 			return true
 		var wanted: int = mini(cfg.seed_bag_capacity, _cells_to_sow())
-		if ai.hands.amount >= wanted or ai.hands.amount + cfg.thresh_seeds_per_sheaf > cfg.seed_bag_capacity:
+		if kind == SEED:
+			# threshing for the target: sheaf by sheaf until the stock is at the target (or this bag is full), and no further
+			if _sheaf == null and (lib.seeds_in_stock(tree, ai) >= lib.seed_target(tree, c) or ai.hands.amount + cfg.thresh_seeds_per_sheaf > cfg.seed_bag_capacity):
+				return true
+		elif ai.hands.amount >= wanted or ai.hands.amount + cfg.thresh_seeds_per_sheaf > cfg.seed_bag_capacity:
 			phase = "walk"
 			new_target()
 			return false
 		if _sheaf == null or not is_instance_valid(_sheaf) or _sheaf.is_queued_for_deletion():
 			_sheaf = null
 			if not lib.may_thresh(tree, c):
+				if kind == SEED:
+					return true
 				if ai.hands.amount > 0:
 					phase = "walk"
 					new_target()
@@ -445,6 +545,8 @@ class FarmJob extends WorkJobs.WorkJob:
 			if free.is_empty():
 				var crate: Node2D = _crate_with_sheaf()
 				if crate == null:
+					if kind == SEED:
+						return true
 					if ai.hands.amount > 0:
 						phase = "walk"
 						new_target()
@@ -508,9 +610,10 @@ class FarmJob extends WorkJobs.WorkJob:
 			phase = "walk"
 			new_target()
 			return false
-		var tile: Vector2i = WaterMap.nearest_water(c.position, true)
+		# (FRESH water only: find_fresh_water_near is the one query; the sea is no use for crops)
+		var tile: Vector2i = WaterMap.find_fresh_water_near(c.position)
 		if tile == NO_WATER:
-			ai.fail("farm_water", "No water")
+			ai.fail("farm_water", "No fresh water")
 			return _skip_phase()
 		var spot: Vector2 = WaterMap.closest_point_in_tile(c.position, tile)
 		if not _arrived_water:
@@ -526,6 +629,7 @@ class FarmJob extends WorkJobs.WorkJob:
 		if swing(delta, &"scoop"):
 			ai.tools.touch()
 			ai.hands.amount += 1
+			WaterMap.record_use(tile, "a Farmer")
 			AudioManager.play("scoop", c.position)
 		return false
 

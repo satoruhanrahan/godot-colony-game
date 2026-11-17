@@ -190,7 +190,7 @@ func _make_ghost() -> void:
 	_ghost.texture = box.closed_texture if box.closed_texture != null else box.sprite.texture
 	_ghost.offset = box.sprite.offset
 	_ghost.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_ghost.z_index = 60
+	_ghost.z_index = DrawLayers.OVERHEAD
 	add_child(_ghost)
 
 func _build_mode() -> Node:

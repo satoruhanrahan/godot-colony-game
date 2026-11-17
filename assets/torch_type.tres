@@ -1,0 +1,32 @@
+[gd_resource type="Resource" script_class="BuildingType" format=3]
+
+[ext_resource type="Script" path="res://scripts/building_type.gd" id="1"]
+[ext_resource type="Texture2D" path="res://assets/torch_blueprint.png" id="2"]
+[ext_resource type="PackedScene" path="res://scenes/Torch.tscn" id="3"]
+
+[resource]
+script = ExtResource("1")
+type_name = "Torch"
+category = "Mine"
+description = "A torch for the dark: lights 5 cells round it. Underground only; finished the moment the branch and the stone are in."
+unlock_requirement = "none"
+texture = ExtResource("2")
+sprite_offset = Vector2(0, -1)
+BUILD_HITS = 1
+built_scene = ExtResource("3")
+cost_label = "1 branch 1 stone"
+plank_cost = 0
+cost_type = "items"
+build_time = 0.0
+instant = true
+capacity = 0
+door_offset = Vector2(0, 4)
+footprint = Vector2i(1, 1)
+indoor_only = true
+locked_hint = "Torches go underground."
+indoor_kinds = PackedStringArray("mine")
+base_size = Vector2(4, 3)
+materials = {
+"branch": 1,
+"flat_stone": 1
+}

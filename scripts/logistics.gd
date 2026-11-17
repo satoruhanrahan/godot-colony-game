@@ -116,7 +116,10 @@ static func crate_items(tree: SceneTree) -> Array:
 	for item in tree.get_nodes_in_group("ground_items"):
 		if item.is_queued_for_deletion() or not item.visible or item.get_parent() is Node2D and item.get_parent().is_in_group("tables"):
 			continue
-		if not [&"wheat_sheaf", &"flour", &"flatbread", &"seed_bag"].has(item.kind):
+		# (what lies in the mine is out of the colonists' reach for now)
+		if MineInterior.at_point(item.global_position) != null:
+			continue
+		if not [&"wheat_sheaf", &"flour", &"flatbread", &"seed_bag", &"iron_ingot", &"iron_ore", &"clay", &"charcoal", &"bloom"].has(item.kind):
 			continue
 		out.append(item)
 	return out
@@ -159,7 +162,9 @@ static func blueprint_types(tree: SceneTree) -> Dictionary:
 static func room_of(tree: SceneTree, point: Vector2) -> Node2D:
 	if not BuildingInterior.is_interior_point(point):
 		return null
-	return BuildingInterior.room_at(tree, point)
+	var room: Node2D = BuildingInterior.room_at(tree, point)
+	# (the mine answers the same questions as a building's room: its host is the entrance, its door the doorway)
+	return room if room != null else MineInterior.at_point(point)
 
 # The host building (a House, a Storage) of the room at a point, null outdoors.
 static func host_of(tree: SceneTree, point: Vector2) -> Node2D:
@@ -227,6 +232,87 @@ static func plank_source(tree: SceneTree, from: Vector2) -> Dictionary:
 	return best
 
 # Where an item of a kind a blueprint needs (a flat stone, a branch) lies: the nearest loose one, or null.
+# The nearest loose large stone nobody has claimed (the ones standing in the Storage yard too).
+static func nearest_stone(tree: SceneTree, from: Vector2) -> Node2D:
+	return nearest_by_walk(tree, tree.get_nodes_in_group("large_stones").filter(func(s) -> bool: return not s.is_queued_for_deletion() and not s.is_claimed()), from)
+
+# Where the Hauler puts large stones: the yard beside the nearest Storage's door (Vector2.INF when there is no Storage).
+static func stone_yard_spot(tree: SceneTree, from: Vector2) -> Vector2:
+	var best: Node2D = null
+	var best_d: float = INF
+	for s in tree.get_nodes_in_group("storages"):
+		if from.distance_squared_to(s.global_position) < best_d:
+			best_d = from.distance_squared_to(s.global_position)
+			best = s
+	if best == null:
+		return Vector2.INF
+	var want: Vector2 = best.global_position + Vector2(40, 10)
+	var GP = load("res://scripts/ground_placement.gd")
+	var spot: Vector2 = GP.find_free_ground_near(tree, want, Vector2(16, 12), GP.MAP, 80.0)
+	return Vector2.INF if spot == Vector2.INF else spot
+
+# The kind of a loose tool node ("hammers", "shovels", "axes" groups, or a ground item of a tool kind), &"" for anything else.
+static func tool_kind_of(n: Node) -> StringName:
+	if n.is_in_group("hammers"):
+		return &"hammer"
+	if n.is_in_group("shovels"):
+		return &"shovel"
+	if n.is_in_group("axes"):
+		return &"axe"
+	if n.is_in_group("ground_items") and "kind" in n and load("res://scripts/items.gd").is_tool(n.kind):
+		return n.kind
+	return &""
+
+# The toolbox (not being carried) nearest to `from` that would take this tool, or null.
+static func toolbox_for(tree: SceneTree, kind: StringName, from: Vector2) -> Node2D:
+	var best: Node2D = null
+	var best_d: float = INF
+	for box in tree.get_nodes_in_group("toolboxes"):
+		if box.is_carried() or not box.accepts_kind(kind) or not box.has_room(kind):
+			continue
+		var d: float = from.distance_squared_to(box.global_position)
+		if d < best_d:
+			best_d = d
+			best = box
+	return best
+
+# Tools lying loose that nobody has reserved (for a job) and some toolbox has room for: what the Hauler returns when he has nothing else to carry.
+static func stray_tools(tree: SceneTree, from: Vector2) -> Array:
+	var out: Array = []
+	for group in ["hammers", "shovels", "axes", "ground_items"]:
+		for n in tree.get_nodes_in_group(group):
+			if n.is_queued_for_deletion() or not n.visible or (n.get_parent() != null and n.get_parent().is_in_group("tables")) or MineInterior.at_point(n.global_position) != null:
+				continue
+			var kind: StringName = tool_kind_of(n)
+			if kind == &"" or out.has(n):
+				continue
+			var who = (n.get_meta(&"tool_reserved_by") if n.has_meta(&"tool_reserved_by") else null)
+			if who != null and is_instance_valid(who):
+				continue
+			if toolbox_for(tree, kind, from) == null:
+				continue
+			out.append(n)
+	return out
+
+# Where a hauled large stone goes (the Hauler's, the Quarryman's): a blueprint outdoors that still needs one ({"bp", "spot"}: the nearest by walking), else the Storage's yard
+# ({"yard", "spot"}), else {"here"} (put down where he stands). `ai` (optional) lets a blueprint he has skipped be left alone.
+static func stone_destination(tree: SceneTree, from: Vector2, ai = null) -> Dictionary:
+	var best: Node2D = null
+	var best_cost: float = INF
+	for b in blueprints(tree):
+		if (ai != null and ai.is_skipped(b)) or b.material_missing(&"large_stone") <= 0 or room_of(tree, b.global_position) != null:
+			continue
+		var cost: float = travel_cost(tree, from, b.global_position)
+		if cost < best_cost:
+			best_cost = cost
+			best = b
+	if best != null:
+		return {"bp": best, "spot": front_spot(best.global_position).round()}
+	var yard: Vector2 = stone_yard_spot(tree, from)
+	if yard != Vector2.INF:
+		return {"yard": yard, "spot": yard}
+	return {"here": true, "spot": from}
+
 static func material_source(tree: SceneTree, kind: StringName, from: Vector2) -> Node2D:
 	# (a saw blade is an object of its own, not a ground item)
 	if kind == &"saw_blade":

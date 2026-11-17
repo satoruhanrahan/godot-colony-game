@@ -48,6 +48,22 @@ const CELL: int = 32
 @export var speed: float = 50.0
 # Seconds spent standing still between wanders (a random value in this range).
 @export var idle_time_range: Vector2 = Vector2(2.0, 5.0)
+# THE IDLE NOTICE: a colonist who is truly idle (Free stance, no job, nothing in his hands, not on his way to sleep, eat or the ship, not on the gangplank) and whom the player comes within
+# idle_notice_distance cells of stops after idle_notice_delay seconds, turns to face him (the idle picture, flipped towards him) and stays still so he is easy to select; he goes back to
+# wandering when the player leaves (beyond idle_notice_distance + 1 cell) or after idle_hold_time seconds, and does not stop again for idle_notice_cooldown seconds. Anything that gives him
+# something to do, carry, or a need to meet ends it at once (the notice is only held while he is IDLE and eligible): it never holds up a job.
+@export var idle_notice_distance: float = 3.0
+@export var idle_notice_delay: float = 0.3
+@export var idle_hold_time: float = 6.0
+@export var idle_notice_cooldown: float = 10.0
+# THE CURSOR HOVER FREEZE (colonist_picker.gd): the same free colonist stops and faces the cursor while it is over him (his box grown by 16 px) and stays still until it has been away for
+# hover_hold_seconds; whatever the distance to the player. SELECTING him (a click, the list, E) stops him for select_hold_seconds, the step he is in finished first (at most
+# select_finish_seconds), so the panel opens on a still colonist; the open panel holds him as it always did.
+@export var hover_hold_seconds: float = 1.5
+@export var select_hold_seconds: float = 3.0
+@export var select_finish_seconds: float = 0.8
+# Prints the list of conditions (why he is or is not stopped) every 2 s while the player is within the notice distance and he does not stop.
+@export var idle_notice_debug: bool = false
 # How far from his anchor (the landing point, or his own door) he wanders, in grid cells.
 @export var wander_radius_cells: float = 3.0
 # Wander targets stay inside the map.
@@ -77,6 +93,18 @@ var work_claim = null
 var carry_job = null
 # His name (the Orders panel, the hover overlay, the acknowledgements) and his orders (colonist_orders.gd) with the AI that carries them out.
 var display_name: String = "Friend"
+# WHO HE IS (settler_data.gd): the first colonist is the friend (he never leaves by his own wish); a settler has a background (&"farmer", &"woodcutter", &"carpenter",
+# &"cook", &"none") that makes him 1.15 times as quick in the matching role. THE SHIP: he wants to go home after nights_without_bed_limit nights with no bed or a whole day
+# below 20% food (wants_leave), or the player orders it (leave_ordered); either way he boards the docked ship (see ship_manager.gd, order_ai.boarding).
+var is_friend: bool = false
+var background: StringName = &"none"
+var leave_ordered: bool = false
+var wants_leave: bool = false
+var leave_reason: String = ""
+var nights_without_bed: int = 0
+var _hungry_clock_seconds: float = 0.0
+@export var nights_without_bed_limit: int = 3
+@export var hungry_below_percent: float = 20.0
 var orders = Orders.new()
 var order_ai: Node = null
 var orders_panel: Node = null
@@ -137,6 +165,9 @@ func _ready() -> void:
 	_base_offset = offset
 	animator = CharacterAnimator.new(self, _base_offset)
 	animation_changed.connect(_refresh_overlay)
+	var day_clock: Node = _game_clock()
+	if day_clock != null:
+		day_clock.day_changed.connect(_on_new_day)
 	# The player's complete set of animations (his own idle / walk / asleep art laid over it) in the colours of his palette.
 	sprite_frames = ColonistFrames.get_frames()
 	if palette == null:
@@ -187,7 +218,7 @@ func _ready() -> void:
 	var indicator: Node2D = RestIndicator.new()
 	indicator.hunger = hunger
 	indicator.rest = rest
-	indicator.display_name = "Friend"
+	indicator.display_name = display_name
 	indicator.asleep_outdoors = func() -> bool: return state == State.SLEEPING_OUTSIDE or state == State.ON_BED or (state == State.INSIDE and in_room and rest.sleeping)
 	indicator.awake = func() -> bool: return not is_asleep() and not dead
 	add_child(indicator)
@@ -211,8 +242,20 @@ func _process(delta: float) -> void:
 			_nap_seconds += clock_now.clock_delta
 	# The Orders panel is open: he stands still, facing me, until it closes. Nothing he holds or claims is given up and his job, his path and his
 	# timers stay as they were; only HE is held (the world, the clock and his meters go on).
-	if orders_panel != null and orders_panel.is_open and _hold_for_panel():
+	if orders_panel != null and orders_panel.holds_colonist() and _hold_for_panel():
+		idle_frozen = false
 		return
+	# He was just selected: the step in hand is finished (a swing to its end, at most select_finish_seconds), then he stands still for select_hold_seconds, facing me.
+	if _select_pending:
+		_select_wait -= delta
+		if not animator.in_work or _select_wait <= 0.0:
+			_select_pending = false
+	elif _select_left > 0.0:
+		_select_left -= delta
+		if _hold_for_panel():
+			# (the selection holds him now, not the idle notice)
+			idle_frozen = false
+			return
 	# A house that has gone away leaves him unhoused.
 	if home != null and not is_instance_valid(home):
 		become_unhoused()
@@ -222,21 +265,24 @@ func _process(delta: float) -> void:
 	order_ai.tools.tick_idle(delta)
 	order_ai.expire_stale_reason()
 	order_ai.debug_tick(delta)
+	_tick_leaving(delta)
 	# (A colonist with roles or tasks is "ordered" too while there is work for him: try_take_work asks the job board; one holding a tool that
 	# has to go back is ordered until it is back.)
-	if (state == State.IDLE or state == State.WALKING or state == State.FOLLOWING) and (orders.stance != Orders.Stance.FREE or order_ai.sleepy or order_ai.tools.wants_return() or order_ai.try_take_work()):
+	if (state == State.IDLE or state == State.WALKING or state == State.FOLLOWING) and (orders.stance != Orders.Stance.FREE or order_ai.sleepy or order_ai.boarding or order_ai.tools.wants_return() or order_ai.try_take_work()):
 		order_ai.begin()
 		state = State.ORDERED
 	# A free colonist who is too far from the MainCharacter stops and goes after him.
-	if (state == State.IDLE or state == State.WALKING) and _follows_player() and _distance_to_player() > _leash():
+	if (state == State.IDLE or state == State.WALKING) and not idle_frozen and _follows_player() and _distance_to_player() > _leash():
 		_start_following()
+	_idle_notice_tick(delta)
 	match state:
 		State.FOLLOWING:
 			_process_following(delta)
 		State.IDLE:
-			timer -= delta
-			if timer <= 0.0:
-				_start_wander()
+			if not idle_frozen:
+				timer -= delta
+				if timer <= 0.0:
+					_start_wander()
 		State.WALKING:
 			if _follow_path(delta):
 				_stand_still()
@@ -329,6 +375,87 @@ func _hold_for_panel() -> bool:
 	if not SleepVisual.is_asleep_shown(self):
 		pose_idle()
 	return true
+
+# --- The ship: who wants to go home -------------------------------------------------------------------------------------------
+
+# How much faster he works in this role (his background's role: 1.15, else 1).
+func role_multiplier(role: StringName) -> float:
+	if role != &"" and SettlerData.role_of(background) == role:
+		return SettlerData.work_multiplier()
+	return 1.0
+
+# Will he board a docked ship: the player's order, or his own wish (never the friend's: only the player's order sends him).
+func wants_ship() -> bool:
+	return not dead and (leave_ordered or (wants_leave and not is_friend))
+
+# Every new day: a night with no bed (no house) counts, a night in one clears the count.
+func _on_new_day(_day: int) -> void:
+	if dead:
+		return
+	nights_without_bed = nights_without_bed + 1 if home == null else 0
+	_update_wish()
+
+# Hungry (under hungry_below_percent) for a whole day, or no bed for nights_without_bed_limit nights: he wants to go home. It goes when neither is true any more.
+func _update_wish() -> void:
+	var clock: Node = _game_clock()
+	var day_seconds: float = clock.day_length if clock != null else 600.0
+	var why: String = ""
+	if nights_without_bed >= nights_without_bed_limit:
+		why = "no bed for %d nights" % nights_without_bed
+	elif _hungry_clock_seconds >= day_seconds:
+		why = "hungry for a whole day"
+	if why != "":
+		wants_leave = true
+		leave_reason = why
+	elif wants_leave and nights_without_bed == 0 and hunger.value >= hungry_below_percent * 2.0:
+		wants_leave = false
+		leave_reason = ""
+
+func _tick_leaving(delta: float) -> void:
+	var clock: Node = _game_clock()
+	if clock == null or dead:
+		return
+	if hunger.value < hungry_below_percent:
+		_hungry_clock_seconds += clock.clock_delta
+		if not wants_leave and _hungry_clock_seconds >= clock.day_length:
+			_update_wish()
+	else:
+		_hungry_clock_seconds = 0.0
+	# He goes to the ship while it is docked and it is day, whatever he was doing (a meal, a bed and the carry come first: they take him out of ORDERED).
+	var ship: Node = colony.ship if colony != null else null
+	var go_now: bool = ship != null and ship.is_docked() and wants_ship() and clock.is_daytime() and (state == State.IDLE or state == State.WALKING or state == State.FOLLOWING or state == State.ORDERED) and orders_panel != null
+	if go_now != order_ai.boarding:
+		order_ai.set_boarding(go_now)
+
+# A settler walks down the gangway to `point` (the landing), then lives like anybody (free colonists wander and follow, housed ones go to bed).
+func walk_off_ship(point: Vector2) -> void:
+	waypoints = _path_to(point)
+	state = State.WALKING
+	play("walk")
+
+# He leaves the world for good (the ship took him): the colony has already taken him off its books and freed his bed; he walks off the screen (a short fade) and goes.
+func leaving_world(_reason: String) -> void:
+	set_process(false)
+	set_physics_process(false)
+	order_ai.set_process(false)
+	_show_asleep(false)
+	var tween: Tween = create_tween()
+	# (at the boarding point he steps up onto the ship: a few pixels north, so he passes behind the hull's waterline as he fades)
+	var sm: Node = get_tree().get_first_node_in_group("ship_manager")
+	if sm != null and sm.has_method("board_point") and sm.board_point() != Vector2.ZERO and position.distance_to(sm.board_point()) < 40.0:
+		tween.set_parallel(true)
+		tween.tween_property(self, "position:y", position.y - 14.0, 0.35)
+	tween.tween_property(self, "modulate:a", 0.0, 0.35)
+	tween.set_parallel(false)
+	tween.tween_callback(queue_free)
+
+# What the hover line adds about the ship.
+func ship_note() -> String:
+	if leave_ordered:
+		return "Ordered home: sails on the next ship."
+	if wants_leave and not is_friend:
+		return "Wants to go home on the next ship."
+	return ""
 
 # --- Dying ---------------------------------------------------------------------------------------------------
 
@@ -440,6 +567,16 @@ func _schedule_tick() -> void:
 		_night_rested = false
 	if order_ai.sleepy and not _wants_sleep():
 		order_ai.sleepy = false
+	# Underground nothing of the eating or sleeping routines starts: the order AI finishes his cell, puts his things away and walks him out first (ColonistOrderAI._mine_needs_step).
+	if order_ai.in_mine():
+		if hunger.is_hungry() or _starving(clock) or _wants_sleep():
+			order_ai.mine_needs = true
+		return
+	if order_ai.mine_needs:
+		# (out of the mine but his hands are not free yet: the meal and the bed wait for the order AI to finish putting things away)
+		if state == State.ORDERED:
+			return
+		order_ai.mine_needs = false
 	# (A visitor in a room cannot go to eat or sleep from there: out at the door first. Going to bed waits until his hands and his job are let go, the wind-down
 	# for bed finishes what he carries first: put out of the room with the plank in his hands he walked back in with it, and was put out again, for ever.)
 	if state == State.ORDERED and (order_ai.visiting != null or order_ai.inside_room != null) and (hunger.is_hungry() or _starving(clock) or (_wants_sleep() and _ready_for_bed())):
@@ -870,6 +1007,8 @@ func talk_block_reason() -> String:
 func status_text() -> String:
 	if dead:
 		return "Dead"
+	if order_ai.mine_waiting and (state == State.IDLE or state == State.WALKING or state == State.ORDERED):
+		return "Waiting for the way to open"
 	match state:
 		State.HELPING_CARRY:
 			return "Carrying the toolbox"
@@ -898,7 +1037,10 @@ func hover_note() -> String:
 	var role_names: Array[String] = []
 	for r in orders.roles:
 		role_names.append(Orders.ROLE_NAMES[r])
-	if not role_names.is_empty():
+	if background != &"none" and not is_friend:
+		# a settler: who he is first ("Maria, farmer. Farmer." - the background is fixed, the role is what he does now)
+		text = ("%s, %s. %s." + char(10) + "Order: %s.") % [display_name, SettlerData.background(background)["label"].trim_prefix("a "), ", ".join(role_names) if not role_names.is_empty() else "No role", orders.name_now()]
+	elif not role_names.is_empty():
 		text += " %s." % ", ".join(role_names)
 	text += " %s." % status_text()
 	var now: float = Time.get_ticks_msec() / 1000.0
@@ -908,8 +1050,10 @@ func hover_note() -> String:
 		text += "\n" + order_ai.last_report
 	if paused_text() != "":
 		text += "\n" + paused_text()
+	if ship_note() != "":
+		text += char(10) + ship_note()
 	if order_ai.tools.holding():
-		text += "\nHolding: %s" % String(order_ai.tools.held).replace("_", " ")
+		text += "\nHolding: %s" % order_ai.tools.held_label().to_lower()
 	var why: String = talk_block_reason()
 	if why != "":
 		text += "\n" + why
@@ -931,7 +1075,11 @@ func talk(_player) -> String:
 	var why: String = talk_block_reason()
 	if why != "":
 		return why
-	orders_panel.open_for(_player)
+	# (E on him opens the colonist list with him selected: his orders sit beside it)
+	if colony != null and colony.colonist_list != null:
+		colony.colonist_list.open(self)
+	else:
+		orders_panel.open_for(_player)
 	return ""
 
 # --- What he holds and how he looks for it (CharacterAnimator) ---------------------------------------------------------------
@@ -1179,6 +1327,178 @@ func _is_stuck(delta: float) -> bool:
 func _path_to(point: Vector2) -> Array[Vector2]:
 	return Footprints.path_around(Footprints.base_rects(get_tree()), position, point, path_margin)
 
+# --- The idle notice ------------------------------------------------------------------------------------------------------------------------------------
+
+# True while he stands still facing the player because he came near (the bug-bash and the self-check read it).
+var idle_frozen: bool = false
+var _idle_notice_t: float = 0.0
+var _idle_still_t: float = 0.0
+var _idle_cooldown: float = 0.0
+
+# THE ONE RULE for every colonist (friend and settlers alike): which of the things that matter stop the notice. Returns the names of the conditions that BLOCK it ([] = he is idle
+# and free: wandering, resting, or waiting for work, with nothing in his hands and no errand or need under way). `all` = list every blocker, else just the first (the per-frame check).
+func idle_blockers(all: bool = false, hover: bool = false) -> PackedStringArray:
+	var out: PackedStringArray = []
+	if dead:
+		out.append("dead")
+	if not visible:
+		out.append("not visible (inside)")
+	if orders.stance != Orders.Stance.FREE:
+		out.append("stance %s (only Free time is stopped)" % str(Orders.NAMES.get(orders.stance, orders.stance)))
+	if not (out.is_empty() or all):
+		return out
+	# his state: wandering / resting are fine; "ordered" is fine only while he is waiting for work (nothing in progress)
+	# (for the cursor hover a FREE colonist walking after the player because he is out of the leash - the state FOLLOWING without a Follow stance - is stopped too)
+	if not (state == State.IDLE or state == State.WALKING or (hover and state == State.FOLLOWING and orders.stance == Orders.Stance.FREE)):
+		if state == State.ORDERED:
+			if not waiting_for_work():
+				out.append("state ORDERED with a job in progress")
+		else:
+			out.append("state %s (not wandering, resting or waiting)" % str(State.keys()[state]))
+	if not (out.is_empty() or all):
+		return out
+	if work_claim != null:
+		out.append("work_claim (a task claimed)")
+	if order_ai.sleepy:
+		out.append("sleepy (going to sleep)")
+	if order_ai.boarding:
+		out.append("boarding the ship")
+	if order_ai.tools.wants_return() or order_ai.tools.holding():
+		out.append("a tool in hand / has to go back")
+	if not order_ai.hands.is_empty() or not order_ai.carrying.is_empty() or order_ai.dragger.is_dragging():
+		out.append("carrying / dragging something")
+	if wants_leave or leave_ordered:
+		out.append("leaving on the ship")
+	if is_asleep():
+		out.append("asleep")
+	if not (out.is_empty() or all):
+		return out
+	# (the boardwalk and the gangplank are for passing: nobody stops there)
+	var cell: Vector2i = WaterMap.tile_of(position)
+	if WaterMap.kind_at_tile(cell) == WaterMap.PIER or WaterMap.gangplank_cells.has(cell):
+		out.append("on the boardwalk / gangplank")
+	return out
+
+func _idle_eligible() -> bool:
+	return idle_blockers(false).is_empty()
+
+# A free colonist with a role or task who has NOTHING in progress (ordered, but no job of any kind, nothing carried, nowhere to go): the job board gave him nothing ("Nothing to repair",
+# "Enough bread", "No iron"), so he stands about like an idle one. Any job at all (a work job, a tree or log being worked, a cook's help, a room he is in) makes him busy.
+func waiting_for_work() -> bool:
+	if state != State.ORDERED or orders.stance != Orders.Stance.FREE or order_ai.working or not waypoints.is_empty():
+		return false
+	var ai = order_ai
+	return ai.work_job == null and ai.job.is_empty() and ai.board_job == null and ai.assist_cook == null and ai.drag_tree == null and ai.visiting == null and ai.inside_room == null and not ai.dragger.is_dragging()
+
+# One line per condition for the console: why he was, or was not, stopped.
+func idle_conditions_text(player: Node2D = null, hover: bool = false) -> String:
+	var blockers: PackedStringArray = idle_blockers(true, hover)
+	var d: String = "-"
+	if player != null:
+		d = "%.0f px (%.1f cells)" % [position.distance_to(player.global_position), position.distance_to(player.global_position) / float(CELL)]
+	return "%s: dist %s, state %s, stance %s, roles %s, job %s, fail '%s', waiting_for_work %s, cooldown %.1f, notice_t %.2f, frozen %s -> %s" % [display_name, d, str(State.keys()[state]), str(Orders.NAMES.get(orders.stance, orders.stance)), str(orders.roles), "none" if order_ai.work_job == null else "yes", order_ai.fail_text, waiting_for_work(), _idle_cooldown, _idle_notice_t, idle_frozen, "NOT STOPPED: " + "; ".join(blockers) if not blockers.is_empty() else "free for the notice"]
+
+var _idle_debug_t: float = 0.0
+
+# The cursor is over him (the picker calls this every frame): he stays still for hover_hold_seconds after the last call.
+var _hover_left: float = 0.0
+var _hover_pos: Vector2 = Vector2.ZERO
+var _select_left: float = 0.0
+var _select_wait: float = 0.0
+var _select_pending: bool = false
+var _hover_froze: bool = false
+# Why the last hover did not stop him ("" = it did, or nothing yet).
+var hover_block: String = ""
+
+func cursor_over(world_pos: Vector2) -> void:
+	_hover_left = hover_hold_seconds
+	_hover_pos = world_pos
+
+# He has been selected: after the step in hand he stands still for select_hold_seconds (see _process).
+func select_stop() -> void:
+	_select_left = select_hold_seconds
+	_select_wait = select_finish_seconds
+	_select_pending = animator.in_work
+
+# True while the cursor hover holds him still.
+func hover_held() -> bool:
+	return _hover_left > 0.0 and idle_frozen and hover_block == ""
+
+func _idle_notice_tick(delta: float) -> void:
+	if _hover_left > 0.0:
+		_hover_left -= delta
+		var why: PackedStringArray = idle_blockers(false, true)
+		hover_block = "; ".join(why)
+		if why.is_empty():
+			_hover_froze = true
+			if not idle_frozen:
+				idle_frozen = true
+				_idle_still_t = 0.0
+				if state != State.ORDERED:
+					state = State.IDLE
+				waypoints.clear()
+				target_point = Vector2.INF
+				_reset_stuck()
+				animator.end_work()
+				pose_idle()
+			# (the hover keeps the proximity timer from letting him go: it only counts while the cursor is away)
+			_idle_still_t = 0.0
+			flip_h = _hover_pos.x < position.x
+			return
+	else:
+		hover_block = ""
+		if _hover_froze:
+			# the cursor has been away for hover_hold_seconds: he goes back to what he was doing
+			_hover_froze = false
+			if idle_frozen:
+				idle_frozen = false
+				_idle_notice_t = 0.0
+				timer = 0.3
+	var player: Node2D = get_tree().get_first_node_in_group("player")
+	var player_out: bool = player != null and player.inside_building == null
+	var eligible: bool = player_out and _idle_eligible()
+	if _idle_cooldown > 0.0:
+		_idle_cooldown = maxf(0.0, _idle_cooldown - delta)
+	# (the console list, when asked for: why he does not stop although the player is close)
+	if idle_notice_debug and player_out and not idle_frozen and position.distance_to(player.global_position) <= idle_notice_distance * float(CELL):
+		_idle_debug_t -= delta
+		if _idle_debug_t <= 0.0 and (not eligible or _idle_cooldown > 0.0):
+			_idle_debug_t = 2.0
+			print("[idle notice] ", idle_conditions_text(player), "" if _idle_cooldown <= 0.0 else " (waiting out the pause)")
+	if not eligible:
+		idle_frozen = false
+		_idle_notice_t = 0.0
+		return
+	var notice: float = idle_notice_distance * float(CELL)
+	var dist: float = position.distance_to(player.global_position)
+	if idle_frozen:
+		_idle_still_t += delta
+		if dist > notice + float(CELL) or _idle_still_t >= idle_hold_time:
+			# back to wandering; with the player still near he is not stopped again for a while
+			idle_frozen = false
+			_idle_notice_t = 0.0
+			if dist <= notice + float(CELL):
+				_idle_cooldown = idle_notice_cooldown
+			timer = 0.3
+		else:
+			flip_h = player.global_position.x < position.x
+		return
+	if dist > notice or _idle_cooldown > 0.0:
+		_idle_notice_t = 0.0
+		return
+	_idle_notice_t += delta
+	if _idle_notice_t >= idle_notice_delay:
+		idle_frozen = true
+		_idle_still_t = 0.0
+		if state != State.ORDERED:
+			state = State.IDLE
+		waypoints.clear()
+		target_point = Vector2.INF
+		_reset_stuck()
+		flip_h = player.global_position.x < position.x
+		animator.end_work()
+		pose_idle()
+
 func _stand_still() -> void:
 	state = State.IDLE
 	waypoints.clear()
@@ -1259,6 +1579,9 @@ func _start_wander() -> void:
 func _can_stand_at(point: Vector2) -> bool:
 	var allowed := Rect2(map_rect.position + Vector2(8, 16), map_rect.size - Vector2(16, 16))
 	if not allowed.has_point(point):
+		return false
+	# (never in the ocean: a following or wandering colonist picks his spot on the land, the boardwalk or the creek)
+	if WaterMap.active and WaterMap.is_ocean(WaterMap.tile_of(point)):
 		return false
 	return not Footprints.rect_blocked(get_tree(), Rect2(point - Vector2(4, 2), Vector2(8, 4)))
 

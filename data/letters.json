@@ -1,0 +1,19 @@
+{
+  "_note": "The letters (read by scripts/ship_manager.gd). Fill-ins: {offer} the number of people they can send, {people} = 'two farmers and a carpenter' (who they would be), {arrived} = who came on this ship, {sender}, {day}. Each list is picked from by the ship number.",
+  "senders": ["The Harbour Office", "Mrs. Pennington, Passage Agent", "Mr. Aldridge, Emigration Clerk", "The Company Secretary"],
+  "first": [
+    "Dear Sir,\n\nThe first ship comes to you without passengers: we wished you to see how the post goes before anything depends on it. The ship stays for a day, then sails home with your letter.\n\nWe can send {offer} on the next ship: {people}. Write how many you will take, from none to {offer}. Remember that they must eat and sleep somewhere.\n\n{supplies}\n\nYours,\n{sender}"
+  ],
+  "regular": [
+    "Dear Sir,\n\n{arrived} We can send {offer} on the next ship: {people}. Tell us how many you will have. Only the number: we choose who goes.\n\n{supplies}\n\nYours,\n{sender}",
+    "Sir,\n\n{arrived} The next ship could carry {offer} to you: {people}. Please write by return with how many to put aboard.\n\n{supplies}\n\n{sender}",
+    "Dear Sir,\n\n{arrived} There are {offer} wishing to sail on the next ship: {people}. Answer by return, from none to {offer}.\n\n{supplies}\n\nYours faithfully,\n{sender}"
+  ],
+  "noreply": [
+    "Dear Sir,\n\nWe had no reply from you by the last ship, so none are coming on this one. {arrived} We can send {offer} next time: {people}. Write before the ship sails.\n\n{supplies}\n\nYours,\n{sender}",
+    "Sir,\n\nNo word came back with the last ship, and so we sent nobody. {arrived} The next ship could carry {offer}: {people}. Reply by return.\n\n{supplies}\n\n{sender}"
+  ],
+  "supplies_line": "We send {what}.",
+  "arrived_none": "Nobody came on this ship.",
+  "arrived_some": "On this ship came {who}."
+}

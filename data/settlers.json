@@ -1,0 +1,20 @@
+{
+  "_note": "The settlers' names and backgrounds (read by scripts/settler_data.gd). A background gives work_multiplier in its role and 1.0 elsewhere. 'label' is how a letter names one person, 'plural' for more than one.",
+  "work_multiplier": 1.15,
+  "names": [
+    "Aldous", "Beatrix", "Corwin", "Dorothea", "Edmund", "Fenella", "Gideon", "Hester", "Ivo", "Jocelyn",
+    "Kit", "Lavinia", "Monty", "Nell", "Osric", "Philippa", "Quentin", "Rosalind", "Silas", "Tamsin",
+    "Ulric", "Verity", "Wystan", "Xanthe", "Yorick", "Zillah", "Alder", "Bryony", "Cedric", "Dilys",
+    "Eadric", "Frieda", "Godric", "Hilda", "Ingram", "Joan", "Kenrick", "Letitia", "Merritt", "Nan",
+    "Oswin", "Prudence", "Rafe", "Sibyl", "Tobias", "Una", "Viggo", "Winifred", "Yvette", "Zeb"
+  ],
+  "backgrounds": [
+    {"id": "farmer", "role": "farmer", "label": "a farmer", "plural": "farmers"},
+    {"id": "woodcutter", "role": "lumberjack", "label": "a woodcutter", "plural": "woodcutters"},
+    {"id": "carpenter", "role": "builder", "label": "a carpenter", "plural": "carpenters"},
+    {"id": "cook", "role": "cook", "label": "a cook", "plural": "cooks"},
+    {"id": "smith", "role": "smith", "label": "a smith", "plural": "smiths"},
+    {"id": "miner", "role": "miner", "label": "a miner", "plural": "miners"},
+    {"id": "none", "role": "", "label": "a labourer", "plural": "labourers"}
+  ]
+}

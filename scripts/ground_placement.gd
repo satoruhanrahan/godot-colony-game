@@ -78,6 +78,10 @@ static func is_item(node: Node) -> bool:
 # Is this ground point free for an item of `size` (its footprint on the ground, px) to lie on?
 static func is_free(tree: SceneTree, point: Vector2, size: Vector2, map_rect: Rect2 = MAP, ignore: Node = null) -> bool:
 	var p: Vector2 = point.round()
+	# in the mine only the floor takes things
+	var mine: MineInterior = MineInterior.at_point(p)
+	if mine != null and not (mine.is_floor_at(p) and mine.is_floor_at(p + Vector2(-5.0, 0.0)) and mine.is_floor_at(p + Vector2(5.0, 0.0))):
+		return false
 	var inset: Rect2 = Rect2(map_rect.position + Vector2(4, 8), map_rect.size - Vector2(8, 8))
 	if not inset.has_point(p):
 		return false

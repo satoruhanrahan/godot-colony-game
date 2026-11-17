@@ -15,6 +15,10 @@ extends Node
 #    from (else the nearest box with room, else beside the nearest box, else where he stands) when nothing needed it for
 #    tool_return_idle_seconds, when his roles / tasks / stance no longer need it, before he sleeps, or when I ask for it (recall_tool).
 #    Dead or collapsed, he drops it where he stands (drop_here).
+#  WEAR (tool_wear.gd): the durability travels with the tool (hands.durability: box -> hands -> box / ground). He takes the BEST tool of a kind and never one at 15 % or less
+#    while a better one exists (a box with only worn ones is "No usable axe", said once). One unit of wear is lost per action tick (wear(), called by the shared swing). A
+#    tool that reaches the repair line while in use is finished for the action in hand, then goes back to the box ("Axe needs repair", once) and he fetches the best one
+#    there is. A tool at 0 % cannot be used ("The axe is worn out", once). Worn tools stay in the box; the Smith (smith_jobs.gd) mends them.
 
 const ToolConfig = preload("res://scripts/tool_config.gd")
 const PlankPiles = preload("res://scripts/plank_piles.gd")
@@ -35,6 +39,8 @@ var held: StringName:
 	set(_value):
 		CharacterHands.report("ColonistTools.held is read-only (the one hands slot is ColonistOrderAI.hands)")
 var source_box: Node2D = null
+# While a Smith's job has a worn tool in his hands (to mend it at the Forge) it is not sent back to the box as "not needed" (smith_jobs.gd sets and clears it).
+var repair_hold: StringName = &""
 var idle: float = 0.0
 var force_return: bool = false
 var recall_after_strikes: int = -1
@@ -61,7 +67,7 @@ func _boxes() -> Array:
 	return c.get_tree().get_nodes_in_group("toolboxes")
 
 # Loose tools of this kind lying near him that nobody has reserved.
-func _loose(kind: StringName) -> Array:
+func _loose(kind: StringName, mode: StringName = &"best") -> Array:
 	var out: Array = []
 	var near: float = cfg().tool_fetch_radius_px
 	var nodes: Array = c.get_tree().get_nodes_in_group(LOOSE_GROUPS[kind]) if LOOSE_GROUPS.has(kind) else c.get_tree().get_nodes_in_group("ground_items").filter(func(n) -> bool: return n.kind == kind)
@@ -74,25 +80,33 @@ func _loose(kind: StringName) -> Array:
 		var who = (n.get_meta(&"tool_reserved_by") if n.has_meta(&"tool_reserved_by") else null)
 		if who != null and is_instance_valid(who) and who != c:
 			continue
+		# (a loose tool at 15 % or less is not taken for a new job; the Smith asks for the worn ones)
+		var n_dur: int = int(n.durability) if "durability" in n else -1
+		if mode == &"worst":
+			if not ToolWear.smith_wants(kind, n_dur):
+				continue
+		elif not ToolWear.usable(kind, n_dur):
+			continue
 		if n.global_position.distance_to(c.position) <= near:
 			out.append(n)
 	return out
 
 # {"type": "box" / "loose" / "none", "node"} for the nearest place this tool can be had now.
-func source_for(kind: StringName) -> Dictionary:
+func source_for(kind: StringName, mode: StringName = &"best") -> Dictionary:
 	var best: Node2D = null
 	var best_d: float = INF
 	for box in _boxes():
 		if box.is_carried():
 			continue
-		if box.tool_free(kind) or box.reserved_by(kind) == c:
+		var free: bool = (box.worst_index(kind) >= 0 and box.reserved_by(kind) == null) if mode == &"worst" else box.tool_free(kind)
+		if free or box.reserved_by(kind) == c:
 			var d: float = c.position.distance_squared_to(box.global_position)
 			if d < best_d:
 				best_d = d
 				best = box
 	if best != null:
 		return {"type": "box", "node": best}
-	var loose: Array = _loose(kind)
+	var loose: Array = _loose(kind, mode)
 	var nearest: Node2D = null
 	best_d = INF
 	for n in loose:
@@ -117,6 +131,10 @@ func why_none(kind: StringName) -> String:
 		var other: Node = box.reserved_by(kind)
 		if other != null and other != c:
 			return "The %s is reserved by %s." % [tool_name, other.display_name]
+	# (there are some, but every one is worn: the Smith has to mend one first)
+	for box in _boxes():
+		if box.only_worn(kind):
+			return "No usable %s" % tool_name
 	if not _boxes().is_empty():
 		return "No %s in the toolbox." % tool_name
 	return "No %s available." % tool_name
@@ -153,7 +171,7 @@ func can_start(kind: StringName) -> bool:
 
 # One step of getting the tool for the job `who` (a work job, or the order AI for an Assist copy): 1 = he holds it, 0 = on his way,
 # -1 = it cannot be had (said). `who` needs walk(point, delta) -> bool, `unreachable` and new_target().
-func ensure(who, kind: StringName, delta: float) -> int:
+func ensure(who, kind: StringName, delta: float, mode: StringName = &"best") -> int:
 	if kind == &"" or not enabled():
 		return 1
 	if held == kind:
@@ -177,8 +195,8 @@ func ensure(who, kind: StringName, delta: float) -> int:
 			return 0
 		_taking = -1.0
 		var box: Node2D = _res.get("node")
-		if box != null and is_instance_valid(box) and hands.is_empty() and box.take_reserved(kind, c):
-			hands.pick_up(kind, 1, true)
+		if box != null and is_instance_valid(box) and hands.is_empty() and box.take_reserved(kind, c, _res.get("mode", &"best")):
+			hands.pick_up(kind, 1, true, box.last_durability)
 			# (a seed bag keeps its seeds, a bucket its water)
 			hands.amount = box.last_amount
 			source_box = box
@@ -192,16 +210,16 @@ func ensure(who, kind: StringName, delta: float) -> int:
 		# (a reservation for another tool that was never used is let go first: the box must not stay "reserved by Friend")
 		if not _res.is_empty():
 			release_reservation()
-		var src: Dictionary = source_for(kind)
+		var src: Dictionary = source_for(kind, mode)
 		if src["type"] == "none":
 			ai.fail("tool_" + String(kind), why_none(kind))
 			return -1
 		if src["type"] == "box":
-			if not src["node"].reserve_tool(kind, c):
+			if not src["node"].reserve_tool(kind, c, mode):
 				return 0
 		else:
 			src["node"].set_meta(&"tool_reserved_by", c)
-		_res = {"kind": kind, "type": src["type"], "node": src["node"]}
+		_res = {"kind": kind, "type": src["type"], "node": src["node"], "mode": mode}
 		who.new_target()
 	# the reservation still stands?
 	var node: Node2D = _res["node"]
@@ -223,11 +241,12 @@ func ensure(who, kind: StringName, delta: float) -> int:
 			return 0
 		# a loose tool: picked up (it is his now)
 		var loose_amount: int = node.amount() if node.has_method("amount") else 1
+		var loose_dur: int = int(node.durability) if "durability" in node else -1
 		node.remove_from_group(LOOSE_GROUPS[kind] if LOOSE_GROUPS.has(kind) else "ground_items")
 		node.remove_from_group("ground_items")
 		node.queue_free()
 		AudioManager.play("pickup", c.position)
-		hands.pick_up(kind, 1, true)
+		hands.pick_up(kind, 1, true, loose_dur)
 		hands.amount = loose_amount
 		source_box = null
 		_res = {}
@@ -253,9 +272,68 @@ func release_reservation() -> void:
 # --- Holding, using, giving back --------------------------------------------------------------------------------------------------
 
 # For tests: whatever is in his hands is replaced by this tool.
-func debug_hold(kind: StringName) -> void:
+func debug_hold(kind: StringName, dur: int = -1) -> void:
 	hands.clear()
-	hands.pick_up(kind, 1, true)
+	hands.pick_up(kind, 1, true, dur)
+
+# --- Wear ---------------------------------------------------------------------------------------------------------------------------------------
+
+# "Axe 63%": what he holds, with its condition (the plain name for a thing that does not wear).
+func held_label() -> String:
+	if held == &"":
+		return ""
+	var base: String = Items.name_of(held) if Items.is_item(held) else ToolWear.capital(held)
+	return ToolWear.label(held, base, hands.durability)
+
+# The condition of what he holds (-1 for a thing that does not wear).
+func held_durability() -> int:
+	return ToolWear.norm(held, hands.durability) if held != &"" else -1
+
+# How many times each kind of tool has told him it needs repair (for the self-check).
+var worn_said: Dictionary = {}
+
+# One ACTION TICK of work with what he holds: if the action wears the tool in his hands, it loses one unit. At the repair line (15 %) he is finished for the action in
+# hand and the tool goes back ("Axe needs repair", said once per tool); at 0 it cannot be used any more ("The axe is worn out", once). Wear changes nothing else.
+func wear(action: StringName) -> void:
+	# (the pickaxe wears per finished quarry charge, see wear_charge: not per swing)
+	if action == &"quarry" or action == &"mining":
+		return
+	wear_by(action, 1)
+
+# A finished quarry charge: the pickaxe in his hands loses quarry_wear units (the charge in hand is always finished: at the repair line he is put back after it, see QuarryJob).
+func wear_charge() -> void:
+	wear_by(&"quarry", ToolWear.quarry_wear())
+
+func wear_by(action: StringName, ticks: int) -> void:
+	var kind: StringName = ToolWear.tool_of_action(action)
+	if kind == &"" or held != kind or not hands.as_tool or not ToolWear.tracks(kind):
+		return
+	var before: int = ToolWear.norm(kind, hands.durability)
+	hands.durability = ToolWear.worn(kind, hands.durability, ticks)
+	if ToolWear.is_worn_out(kind, hands.durability):
+		say_worn_out(kind)
+	if ToolWear.needs_repair(kind, hands.durability) and not ToolWear.needs_repair(kind, before):
+		# (said once, when it crosses the line: on the HUD and on his hover line for a while)
+		worn_said[kind] = int(worn_said.get(kind, 0)) + 1
+		ai.report("%s needs repair" % ToolWear.capital(kind))
+		force_return = true
+		recall_after_strikes = -1
+		return_gave_up = false
+
+# May he use what he holds for this action? (No for a tool at 0 %: it says so, once.)
+func can_use(action: StringName) -> bool:
+	var kind: StringName = ToolWear.tool_of_action(action)
+	if kind == &"" or held != kind or not ToolWear.tracks(kind):
+		return true
+	if ToolWear.is_worn_out(kind, hands.durability):
+		say_worn_out(kind)
+		return false
+	return true
+
+func say_worn_out(kind: StringName) -> void:
+	ai.fail("worn_out_" + String(kind), "The %s is worn out" % ToolWear.plain_name(kind))
+	force_return = true
+	recall_after_strikes = -1
 
 func reserving() -> bool:
 	return not _res.is_empty()
@@ -286,7 +364,8 @@ func tick_idle(delta: float) -> void:
 	var moved: bool = c.position.distance_to(_pos_prev) > RETURN_MIN_SPEED * delta
 	_pos_prev = c.position
 	# a reservation with no job behind it (the job was dropped or the role changed while he was on his way): let go after a moment
-	if not _res.is_empty() and _taking < 0.0 and ai.work_job == null and ai.job.is_empty() and ai.assist_cook == null:
+	# (also one he was in the middle of taking: with no job left nothing is going to finish the taking)
+	if not _res.is_empty() and ai.work_job == null and ai.job.is_empty() and ai.assist_cook == null:
 		_res_idle += delta
 		if _res_idle > 3.0:
 			release_reservation()
@@ -325,6 +404,10 @@ func needed_tools() -> Array:
 			&"builder":
 				jobs.append(&"hammer")
 				jobs.append(&"dig")
+				# (he quarries by himself when a blueprint needs large stones and there are none)
+				jobs.append(&"quarry")
+			&"miner":
+				jobs.append(&"mining")
 			&"cook":
 				# (the fire starter and the bucket: the other things he moves are carried, not tools)
 				for cook_item in [&"fire_starter", &"bucket"]:
@@ -335,17 +418,28 @@ func needed_tools() -> Array:
 				for farm_item in [&"hoe", &"sickle", &"seed_bag", &"bucket"]:
 					if not out.has(farm_item):
 						out.append(farm_item)
-	for task in orders.tasks:
+	var tasks: Array = orders.tasks.duplicate()
+	# (the shared marks, "Anyone": a free colonist may take them, so he keeps the tool for them too)
+	if c.colony != null and c.colony.anyone != null and orders.stance == c.Orders.Stance.FREE:
+		tasks.append_array(c.colony.anyone.orders.tasks)
+	for task in tasks:
 		match task["type"]:
 			&"chop":
 				jobs.append(&"chop")
 			&"build":
 				jobs.append(&"hammer")
 				jobs.append(&"dig")
+			&"quarry":
+				jobs.append(&"quarry")
+			&"dig":
+				jobs.append(&"mining")
 	for j in jobs:
 		var t: StringName = ToolConfig.tool_for(j)
 		if t != &"" and not out.has(t):
 			out.append(t)
+	# (a worn tool the Smith is carrying to the Forge)
+	if repair_hold != &"" and not out.has(repair_hold):
+		out.append(repair_hold)
 	return out
 
 # Should he go and put it back now?
@@ -417,7 +511,7 @@ func put_away(who, delta: float) -> bool:
 		_pa_acting = -1.0
 		var box: Node2D = _pa_box
 		_pa_box = null
-		if box != null and is_instance_valid(box) and box.return_tool(held, c, _box_amount()):
+		if box != null and is_instance_valid(box) and box.return_tool(held, c, _box_amount(), hands.durability):
 			finish_return()
 			return true
 		# the box filled up (or went): beside it instead
@@ -450,6 +544,9 @@ func put_away(who, delta: float) -> bool:
 
 # The tool is back in a box (or has been put down): he holds nothing.
 func finish_return() -> void:
+	# (the torches the Miner took along and did not set go back with the pickaxe)
+	if held == &"pickaxe" and ai.pocket_torches > 0:
+		ai._return_pocket_torches()
 	# (a box that still lists it as lent forgets that, wherever it came back to)
 	if held != &"" and source_box != null and is_instance_valid(source_box):
 		source_box.forget_borrowed(held, c)
@@ -460,6 +557,7 @@ func finish_return() -> void:
 	recall_after_strikes = -1
 	return_gave_up = false
 	idle = 0.0
+	repair_hold = &""
 
 # Puts it down where he stands, or beside `near_box` (find_free_ground_near): a loose tool that anyone can find again. With no free ground anywhere near it
 # stays in his hands ("Hands full", said once; false) unless `force` (dead, collapsed: it is dropped on the spot).
@@ -467,6 +565,11 @@ func drop(near: Vector2 = Vector2.INF, force: bool = false) -> bool:
 	if held == &"":
 		return true
 	var at: Vector2 = c.position if near == Vector2.INF else near
+	# (a tool is never left in the mine: it lies in front of the doorway)
+	if MineInterior.at_point(at) != null:
+		var entrance: Node = c.get_tree().get_first_node_in_group("mine_entrances")
+		if entrance != null:
+			at = entrance.door_position() + Vector2(0.0, 16.0)
 	var spot: Vector2 = GroundPlacement.find_free_ground_near(c.get_tree(), at, Vector2(14, 10))
 	if spot == Vector2.INF:
 		if not force:
@@ -475,9 +578,9 @@ func drop(near: Vector2 = Vector2.INF, force: bool = false) -> bool:
 		spot = at.round()
 	var parent: Node = c.get_parent()
 	if LOOSE_GROUPS.has(held):
-		PlankPiles.spawn_tool(held, parent, spot)
+		PlankPiles.spawn_tool(held, parent, spot, hands.durability)
 	elif Items.is_item(held):
-		Items.spawn(held, parent, spot, hands.amount if held == &"seed_bag" or held == &"bucket" else 0)
+		Items.spawn(held, parent, spot, hands.amount if held == &"seed_bag" or held == &"bucket" else 0, hands.durability)
 	if source_box != null and is_instance_valid(source_box):
 		source_box.forget_borrowed(held, c)
 	finish_return()
@@ -497,7 +600,7 @@ func return_instantly() -> void:
 		return
 	release_reservation()
 	var box: Node2D = return_box()
-	if box != null and box.return_tool(held, c, _box_amount()):
+	if box != null and box.return_tool(held, c, _box_amount(), hands.durability):
 		finish_return()
 		return
 	# (no box with room: beside his house, never where he stands)

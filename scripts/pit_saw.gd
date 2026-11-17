@@ -14,6 +14,7 @@ extends Node2D
 
 const PlankPiles = preload("res://scripts/plank_piles.gd")
 const Logistics = preload("res://scripts/logistics.gd")
+const ToolConfig = preload("res://scripts/tool_config.gd")
 const GroundPlacement = preload("res://scripts/ground_placement.gd")
 
 enum State { EMPTY, LOADED, WAITING_FOR_WORKERS, SAWING }
@@ -67,6 +68,11 @@ var stage: Stage = Stage.BUILT
 var dig_count: int = 0
 var planks_delivered: int = 0
 var blades_delivered: int = 0
+# The condition of the blade in the saw (tool_wear.gd): one unit is lost per sawing tick (ToolConfig.saw_tick_seconds of sawing). It is new when the blade is delivered
+# (or the one that came with a pit saw placed built). At 15 % or less "Saw blade needs repair"; at 0 the saw will not start ("The saw blade is worn out"): hand it a
+# fresh blade (E with a blade in hand swaps it; the worn one comes into his hands to be mended at the Forge).
+var blade_durability: int = -1
+var _wear_left: float = 0.0
 var build_progress: int = 0
 var timer: float = 0.0
 var player = null
@@ -125,6 +131,7 @@ func _process(delta: float) -> void:
 		if _retry_left <= 0.0:
 			_put_out_planks()
 	if state == State.SAWING:
+		_wear_blade(delta)
 		# The saw runs at the efficiency of the more tired sawyer, and its animation with it.
 		var efficiency: float = _saw_efficiency()
 		timer -= delta * efficiency
@@ -186,8 +193,8 @@ func planks_needed() -> int:
 func material_missing(kind: StringName) -> int:
 	return blades_missing() if kind == &"saw_blade" else 0
 
-func add_material(kind: StringName) -> bool:
-	return add_blade() if kind == &"saw_blade" else false
+func add_material(kind: StringName, dur: int = -1) -> bool:
+	return add_blade(dur) if kind == &"saw_blade" else false
 
 func deliver_plank() -> bool:
 	return add_plank()
@@ -325,13 +332,45 @@ func take_back_blade() -> bool:
 	_update_stage()
 	return true
 
-# The player hands over the saw blade (used up). False if it already has enough.
-func add_blade() -> bool:
+# The player hands over the saw blade (used up). False if it already has enough. `dur` is the blade's condition (-1 = new).
+func add_blade(dur: int = -1) -> bool:
 	if blades_missing() <= 0:
 		return false
 	blades_delivered += 1
+	blade_durability = ToolWear.norm(&"saw_blade", dur)
 	_update_stage()
 	return true
+
+# --- The blade wears -----------------------------------------------------------------------------------------------------------------
+
+func blade_percent() -> int:
+	return ToolWear.percent(&"saw_blade", blade_durability)
+
+func blade_worn_out() -> bool:
+	return is_built() and ToolWear.is_worn_out(&"saw_blade", blade_durability)
+
+# A fresh blade may replace the one in the saw once that one is at the repair line or below.
+func can_swap_blade() -> bool:
+	return is_built() and state != State.SAWING and ToolWear.needs_repair(&"saw_blade", blade_durability)
+
+# The new blade goes in; the old one's condition is returned (it goes into his hands).
+func swap_blade(new_dur: int) -> int:
+	var old: int = ToolWear.norm(&"saw_blade", blade_durability)
+	blade_durability = ToolWear.norm(&"saw_blade", new_dur)
+	return old
+
+# One sawing tick every saw_tick_seconds of sawing.
+func _wear_blade(delta: float) -> void:
+	_wear_left -= delta
+	if _wear_left > 0.0:
+		return
+	_wear_left = maxf(0.1, float(ToolConfig.cfg().saw_tick_seconds))
+	var before: int = ToolWear.norm(&"saw_blade", blade_durability)
+	blade_durability = ToolWear.worn(&"saw_blade", blade_durability)
+	if ToolWear.needs_repair(&"saw_blade", blade_durability) and not ToolWear.needs_repair(&"saw_blade", before):
+		var hud: Node = get_tree().get_first_node_in_group("hud")
+		if hud != null:
+			hud.say("Saw blade needs repair")
 
 # marked below half the digging, the half-dug hole from half the digging on (also when fully
 # dug, waiting for materials, or ready to build), the finished pit saw only once it has been
@@ -390,6 +429,8 @@ func accept_log() -> bool:
 func request_saw(who) -> String:
 	if stage != Stage.BUILT:
 		return "The pit saw isn't finished yet"
+	if blade_worn_out():
+		return "The saw blade is worn out"
 	if state == State.SAWING or state == State.WAITING_FOR_WORKERS:
 		return "The pit saw is in use."
 	if state != State.LOADED:
