@@ -385,6 +385,15 @@ func _tree_click_rect(t: Node2D) -> Rect2:
 		return Rect2(t.global_position.x - 12.0, t.global_position.y - 29.0, 24.0, 29.0)
 	return load("res://scripts/footprints.gd").tree_rect(t)
 
+# No tree, boulder or pit saw reaches farther than this from where it stands.
+const CLICK_REACH: float = 64.0
+
+# The things of a group that a box may take: those standing in it or just round it, in tree order.
+func _in_box(group: String, box: Rect2) -> Array:
+	if SpatialIndex.full_scan:
+		return get_tree().get_nodes_in_group(group)
+	return SpatialIndex.world().query_rect(group, box.grow(CLICK_REACH))
+
 # The things this kind of designation can take under a click / inside a box (shared by the live preview and by marking).
 func _targets_at(a: Vector2, b: Vector2) -> Array:
 	var box: Rect2 = Rect2(a, Vector2.ZERO).expand(b)
@@ -394,13 +403,13 @@ func _targets_at(a: Vector2, b: Vector2) -> Array:
 		&"chop":
 			if is_click:
 				var best: Node2D = null
-				for t in get_tree().get_nodes_in_group("trees"):
+				for t in SpatialIndex.near(get_tree(), "trees", [a], CLICK_REACH):
 					if _tree_click_rect(t).has_point(a) and (best == null or t.position.y > best.position.y):
 						best = t
 				if best != null:
 					hit.append(best)
 			else:
-				for t in get_tree().get_nodes_in_group("trees"):
+				for t in _in_box("trees", box):
 					if box.has_point(t.position) or box.has_point(t.position + Vector2(0, -12)):
 						hit.append(t)
 		&"build":
@@ -419,13 +428,13 @@ func _targets_at(a: Vector2, b: Vector2) -> Array:
 							if Logistics.host_of(get_tree(), bp.global_position) == host and not hit.has(bp):
 								hit.append(bp)
 		&"saw":
-			for pit in get_tree().get_nodes_in_group("pit_saws"):
+			for pit in _in_box("pit_saws", box):
 				var prect: Rect2 = Rect2(pit.global_position.x - 16.0, pit.global_position.y - 14.0, 32.0, 18.0)
 				if (is_click and prect.has_point(a)) or (not is_click and box.intersects(prect)):
 					hit.append(pit)
 		&"quarry":
 			# the boulders with a charge left, under the click or inside the box (the same selection as the trees: a drag only adds, a click on a marked one unmarks it)
-			for boulder in get_tree().get_nodes_in_group("boulders"):
+			for boulder in _in_box("boulders", box):
 				if boulder.is_queued_for_deletion() or boulder.charges <= 0:
 					continue
 				var brect: Rect2 = boulder.footprint_rect()
@@ -764,6 +773,11 @@ func _update_marks() -> void:
 	var outlined_now: Array = []
 	var zone_rects: Array = []
 	var player_now: Node = get_tree().get_first_node_in_group("player")
+	# (only what is on the screen gets an icon and an outline: the rest of the marks cost one look each)
+	var view: Rect2 = SpatialIndex.view_rect(vp)
+	var seen := func(n) -> bool:
+		SpatialIndex.objects_visited += 1
+		return n != null and is_instance_valid(n) and (view.has_point(n.global_position) or n.is_in_group("piers"))
 	for n in _preview:
 		if is_instance_valid(n):
 			outlined_now.append(n)
@@ -772,23 +786,23 @@ func _update_marks() -> void:
 			match task["type"]:
 				&"chop":
 					for t in task["trees"]:
-						if not target_done(&"chop", t):
+						if seen.call(t) and not target_done(&"chop", t):
 							points.append([&"chop", t.global_position + Vector2(0, -38 if t.is_standing() else -14)])
 							outlined_now.append(t)
 				&"build":
 					for bp in task["blueprints"]:
 						# (a blueprint in a room is marked only while I am in that room)
-						if not target_done(&"build", bp) and (Logistics.room_of(get_tree(), bp.global_position) == null or (player_now != null and player_now.inside_building != null and Logistics.host_of(get_tree(), bp.global_position) == player_now.inside_building)):
+						if seen.call(bp) and not target_done(&"build", bp) and (Logistics.room_of(get_tree(), bp.global_position) == null or (player_now != null and player_now.inside_building != null and Logistics.host_of(get_tree(), bp.global_position) == player_now.inside_building)):
 							points.append([&"build", bp.global_position + Vector2(0, -(bp.get("texture").get_height() * 0.8) if bp.get("texture") != null else -30.0)])
 							outlined_now.append(bp)
 				&"quarry":
 					for bq in task["boulders"]:
-						if not target_done(&"quarry", bq):
+						if seen.call(bq) and not target_done(&"quarry", bq):
 							points.append([&"quarry", bq.global_position + Vector2(0, -34)])
 							outlined_now.append(bq)
 				&"saw":
 					var pit = task.get("saw")
-					if pit != null and not target_done(&"saw", pit):
+					if seen.call(pit) and not target_done(&"saw", pit):
 						points.append([&"saw", pit.global_position + Vector2(0, -22)])
 				&"haul":
 					var zone: Rect2 = task["zone"]
@@ -819,11 +833,17 @@ func _update_marks() -> void:
 		_zones.rects = zone_rects
 		_zones.queue_redraw()
 	# the soft outline
-	for n in _outlined:
-		if is_instance_valid(n) and not outlined_now.has(n):
-			_set_outline(n, false)
+	var now_set: Dictionary = {}
 	for n in outlined_now:
-		if not _outlined.has(n):
+		now_set[n] = true
+	var was_set: Dictionary = {}
+	for n in _outlined:
+		if is_instance_valid(n):
+			was_set[n] = true
+			if not now_set.has(n):
+				_set_outline(n, false)
+	for n in outlined_now:
+		if not was_set.has(n):
 			_set_outline(n, true)
 	_outlined = outlined_now
 

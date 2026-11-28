@@ -16,7 +16,8 @@ static func rect_of(c: Node2D) -> Rect2:
 static func at_world(tree: SceneTree, world_pos: Vector2, margin: float = 0.0) -> Node:
 	var best: Node = null
 	var best_d: float = INF
-	for c in tree.get_nodes_in_group("colonists"):
+	# (a colonist's box reaches less than 64 px from his feet)
+	for c in SpatialIndex.near(tree, "colonists", [world_pos], 64.0 + margin):
 		if not is_instance_valid(c) or c.dead or not c.visible or hidden_in_room(c):
 			continue
 		var r: Rect2 = rect_of(c).grow(margin)
@@ -44,7 +45,7 @@ static func pickup_nearer(tree: SceneTree, world_pos: Vector2, c: Node2D) -> boo
 	if world_pos.y < rect_of(c).get_center().y - 4.0:
 		return false
 	var body_d: float = world_pos.distance_to(rect_of(c).get_center())
-	for it in tree.get_nodes_in_group("ground_items"):
+	for it in SpatialIndex.around(tree, "ground_items", Rect2(world_pos, Vector2.ZERO), 32.0):
 		if not is_instance_valid(it) or it.is_queued_for_deletion() or not it.visible:
 			continue
 		var r: Rect2 = it.hover_rect()

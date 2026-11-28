@@ -11,6 +11,9 @@ extends Node2D
 const Items = preload("res://scripts/items.gd")
 const GroundPlacement = preload("res://scripts/ground_placement.gd")
 
+# No named thing's rectangle reaches farther than this from where the thing stands (far-reaching solid things are looked at wherever they are).
+const REACH: float = 96.0
+
 # group -> [the rectangle of its picture relative to its origin: x, y, w, h]
 const GROUP_RECTS: Dictionary = {
 	"dough_boards": Rect2(-8, -12, 16, 14),
@@ -138,7 +141,7 @@ static func hovered(tree: SceneTree, point: Vector2, player: Node, skip_pickups:
 		# (Pickups name themselves only as THE target: see Interaction.)
 		if skip_pickups and group in ["ground_items", "hammers", "shovels", "axes", "saw_blades", "plank_piles", "bundle_piles", "baskets", "dough_boards"]:
 			continue
-		for node in tree.get_nodes_in_group(group):
+		for node in SpatialIndex.near(tree, group, [point], REACH):
 			if node.is_queued_for_deletion():
 				continue
 			var shown: String = name_of(node, tree)
@@ -147,7 +150,7 @@ static func hovered(tree: SceneTree, point: Vector2, player: Node, skip_pickups:
 				shown += "\n" + Boulder.NEEDS_PICKAXE
 			consider.call(shown, rect_of(node))
 	# A log lying where a tree was delimbed.
-	for t in tree.get_nodes_in_group("trees"):
+	for t in SpatialIndex.trees_and_logs_near(tree, [point], REACH):
 		if t.is_delimbed() and t.logs_ready > 0 and t.log_node() != null:
 			var trunk: Node2D = t.log_node()
 			var top: Vector2 = trunk.global_position + Vector2.UP.rotated(trunk.global_rotation) * 14.0
@@ -160,7 +163,7 @@ static func hovered(tree: SceneTree, point: Vector2, player: Node, skip_pickups:
 			# (the cell he faces says its text itself, above the darkness: mine_interior.gd _update_dig_cursor)
 			if not (mine.show_dig_cursor and mc == mine.dig_cursor_cell):
 				consider.call(mine.hover_text(mc, player), mine.hover_rect(mc))
-		for torch in tree.get_nodes_in_group("torches"):
+		for torch in SpatialIndex.near(tree, "torches", [point], REACH):
 			consider.call("Torch", torch.hover_rect())
 	# The player: what he holds.
 	if player != null:

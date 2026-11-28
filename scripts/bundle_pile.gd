@@ -35,6 +35,11 @@ func _ready() -> void:
 	_pair.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	add_child(_pair)
 	_refresh()
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _game_clock() -> Node:
 	if _clock == null:

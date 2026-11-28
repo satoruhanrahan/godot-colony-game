@@ -131,6 +131,11 @@ func _ready() -> void:
 	body.add_child(shape)
 	add_child(body)
 	_update_look()
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _exit_tree() -> void:
 	_stop_loop()

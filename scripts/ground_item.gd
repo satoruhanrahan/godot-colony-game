@@ -5,7 +5,11 @@ extends Sprite2D
 # is in the hover text only (see hover_names.gd, the one system that names every pickup). The player takes it with E or
 # a click and puts it down with Q.
 
-@export var kind: StringName = &"branch"
+@export var kind: StringName = &"branch":
+	set(value):
+		kind = value
+		# (listed by its type: SpatialIndex "item:<kind>")
+		SpatialIndex.refresh(self)
 # Only for the seed bag: how many seeds are in it.
 @export var seeds: int = 0
 # Only for the bucket: how many scoops of water are in it.
@@ -25,6 +29,11 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	texture = Items.texture(kind)
 	offset = BundleArt.offset_for(texture)
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func interact_point() -> Vector2:
 	return global_position + Vector2(0, -2)

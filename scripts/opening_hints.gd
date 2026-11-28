@@ -87,7 +87,7 @@ func _current_hint() -> String:
 	if player != null and player.first_bundle_pulled and not player.bed_made:
 		return GRASS_HINT
 	var houses: Array = []
-	for b in get_tree().get_nodes_in_group("buildings"):
+	for b in SpatialIndex.counted(get_tree().get_nodes_in_group("buildings")):
 		if b.display_name() == "House":
 			houses.append(b)
 	for h in houses:
@@ -209,8 +209,8 @@ func _take_text(tool: String) -> String:
 func _log_ready() -> bool:
 	if player != null and player.dragging_log():
 		return true
-	for tree in get_tree().get_nodes_in_group("trees"):
-		if tree.is_delimbed() and tree.log_node() != null:
+	for tree in SpatialIndex.delimbed_trees(get_tree()):
+		if tree.log_node() != null:
 			return true
 	for pit in get_tree().get_nodes_in_group("pit_saws"):
 		if pit.is_built() and pit.state != pit.State.EMPTY:

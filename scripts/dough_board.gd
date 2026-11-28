@@ -38,6 +38,11 @@ func _ready() -> void:
 	dough_sprite.texture = Items.texture(&"dough")
 	dough_sprite.offset = BundleArt.offset_for(dough_sprite.texture)
 	set_state(init_state)
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _process(delta: float) -> void:
 	if claimed_by != null:

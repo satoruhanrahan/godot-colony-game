@@ -547,6 +547,9 @@ func _finish() -> void:
 		_write("SELF-CHECK: %-10s %s (%d distinct problems, %d occurrences)" % [cat, "OK" if d == 0 else "FAIL", d, n])
 	_write("SELF-CHECK: total %d categories failing of %d; %d distinct problems; %d occurrences" % [failed, CATEGORIES.size(), distinct, total])
 	_write("[bugbash] per scenario (category: occurrences): " + str(by_scenario))
+	_write("[bugbash] spatial index compared with a full scan %d time(s)" % index_checks)
+	if probe_asked > 0:
+		_write("[bugbash] lookups asked both ways during play: %d" % probe_asked)
 	if _file != null:
 		_file.close()
 		_file = null
@@ -744,6 +747,20 @@ func _check_frame(delta: float) -> void:
 	else:
 		_hidden_since = -1.0
 
+# The spatial index against a full scan of the groups and of the water (every 5 s): a thing that moved or changed without telling it.
+var _index_wait: int = 0
+var index_checks: int = 0
+
+func _check_index() -> void:
+	_index_wait -= 1
+	if _index_wait > 0:
+		return
+	_index_wait = 5
+	index_checks += 1
+	var wrong: Array = SpatialIndex.world().check(get_tree()) + SpatialIndex.check_water()
+	if not wrong.is_empty():
+		flag("errors", "spatial index", "the spatial index differs from a full scan (%d): %s" % [wrong.size(), str(wrong.slice(0, 3))])
+
 func _check_second() -> void:
 	if friend == null or not is_instance_valid(friend) or friend.dead:
 		return
@@ -759,6 +776,9 @@ func _check_second() -> void:
 	_check_mine()
 	_check_miners()
 	_check_lost_in_mine()
+	_check_index()
+	if OS.get_environment("BB_PROBE") == "1":
+		_probe()
 	_check_light()
 	_check_chain()
 	_check_clay()
@@ -4343,3 +4363,69 @@ func _event_fear() -> void:
 		7:
 			_fear_stat["letters"] += 1
 			await _exercise_letter_panel()
+
+# BB_PROBE=1: every converted lookup asked both ways (SpatialIndex.full_scan) on the live game, once a second, from where the people stand.
+var probe_asked: int = 0
+
+func _probe_same(name: String, f: Callable) -> void:
+	SpatialIndex.full_scan = true
+	var old: String = str(_probe_plain(f.call()))
+	SpatialIndex.full_scan = false
+	var new: String = str(_probe_plain(f.call()))
+	probe_asked += 1
+	if old != new:
+		flag("errors", "probe " + name, "lookup '%s' differs: old %s | new %s" % [name, old.left(200), new.left(200)])
+
+func _probe_plain(v):
+	match typeof(v):
+		TYPE_OBJECT:
+			return "#%d" % v.get_instance_id() if is_instance_valid(v) else "null"
+		TYPE_ARRAY:
+			return v.map(func(e): return _probe_plain(e))
+		TYPE_DICTIONARY:
+			var out: Dictionary = {}
+			for k in v:
+				out[_probe_plain(k)] = _probe_plain(v[k])
+			return out
+	return v
+
+func _probe() -> void:
+	var tree: SceneTree = get_tree()
+	var Logi = load("res://scripts/logistics.gd")
+	var Work = load("res://scripts/work_jobs.gd")
+	var Beds = load("res://scripts/bed_finder.gd")
+	var Ground = load("res://scripts/ground_placement.gd")
+	var Water = load("res://scripts/water_map.gd")
+	var Mine = load("res://scripts/mine_jobs.gd")
+	for who in colony.colonists:
+		if not is_instance_valid(who) or who.dead:
+			continue
+		var at: Vector2 = who.position
+		_probe_same("loose logs", func(): return Logi.loose_logs(tree))
+		_probe_same("crate items", func(): return Logi.crate_items(tree))
+		_probe_same("plank source", func(): return Logi.plank_source(tree, at))
+		_probe_same("log destination", func(): return Logi.log_destination(tree, at, true))
+		_probe_same("large stone", func(): return Logi.nearest_stone(tree, at))
+		for kind in [&"branch", &"flat_stone", &"clay", &"charcoal", &"iron_ore", &"saw_blade", &"bloom"]:
+			_probe_same("material %s" % kind, func(): return Logi.material_source(tree, kind, at))
+		_probe_same("stray tools", func(): return Logi.stray_tools(tree, at))
+		_probe_same("bed", func(): return Beds.choose(tree, who, at, who.home if "home" in who else null))
+		_probe_same("bed anywhere", func(): return Beds.choose(tree, who, at, null))
+		if "eat" in who and who.eat != null:
+			_probe_same("ripe bush", func(): return who.eat._find_ripe_bush())
+		if who.order_ai != null and who.order_ai.tools != null:
+			for tool in [&"axe", &"hammer", &"shovel", &"hoe", &"sickle", &"seed_bag", &"bucket", &"fire_starter", &"pickaxe"]:
+				_probe_same("tool %s" % tool, func(): return who.order_ai.tools.source_for(tool))
+		_probe_same("haul order", func():
+			var tried: Array = []
+			Work.haul_try(who, Rect2(), func(cand):
+				tried.append(cand["node"])
+				return true if tried.size() >= 6 else null)
+			return tried)
+		_probe_same("free ground", func(): return Ground.find_free_ground_near(tree, at, Vector2(14, 10)))
+		_probe_same("rect blocked", func(): return Footprints.rect_blocked(tree, Rect2(at - Vector2(4, 2), Vector2(8, 4))))
+		_probe_same("fresh water", func(): return Water.find_fresh_water_near(at))
+		_probe_same("mine things", func(): return Mine.hauler_items(who))
+	for forge in tree.get_nodes_in_group("forges"):
+		for kind in [&"iron_ingot", &"branch", &"iron_ore", &"charcoal"]:
+			_probe_same("forge stock %s" % kind, func(): return forge._loose(kind))

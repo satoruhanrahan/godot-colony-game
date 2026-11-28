@@ -35,6 +35,11 @@ func _ready() -> void:
 	input_sprite.offset = BundleArt.offset_for(input_sprite.texture)
 	output_sprite.offset = BundleArt.offset_for(output_sprite.texture)
 	_refresh()
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _process(delta: float) -> void:
 	if claimed_by != null:

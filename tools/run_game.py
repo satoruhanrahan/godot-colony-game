@@ -38,7 +38,7 @@ JOBS = 8
 WORLDS_NEEDING_RENDERING = {53, 54}
 # Bug-bash scenarios that need rendering (none: they check logic and print).
 SCENARIOS_NEEDING_RENDERING = set()
-ALL_WORLDS = [n for n in range(2, 55) if n != 36]
+ALL_WORLDS = [n for n in range(2, 56) if n != 36]
 CHAIN_WORLDS = {2, 3, 4, 6, 21}
 LANDED_WORLDS = {45, 46, 47, 49, 50, 51, 52, 53, 54}
 BUGBASH_GROUPS = (

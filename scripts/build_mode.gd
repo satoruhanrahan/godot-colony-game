@@ -561,7 +561,7 @@ func check_outdoor(type: BuildingType, origin: Vector2, throttled: bool) -> Dict
 	if Footprints.rect_blocked(get_tree(), grown) or PlankPiles.item_in_rect(get_tree(), grown):
 		return {"ok": false, "amber": false, "text": "Something is in the way."}
 	for group in ["berry_bushes", "beds", "toolboxes"]:
-		for node in get_tree().get_nodes_in_group(group):
+		for node in SpatialIndex.around(get_tree(), group, grown, 6.0):
 			if node is Node2D and grown.grow(6.0).has_point(node.global_position) and grown.intersects(GroundPlacement.pickup_rect(node)):
 				return {"ok": false, "amber": false, "text": "Something is in the way."}
 	# doors: the strip in front of every existing door stays clear, and so does this building's own
@@ -598,7 +598,7 @@ func check_object(rect: Rect2, base: Rect2, ignore: Node, throttled: bool) -> Di
 	if Footprints.rect_blocked(get_tree(), grown) or PlankPiles.item_in_rect(get_tree(), grown):
 		return {"ok": false, "amber": false, "text": "Something is in the way."}
 	for group in ["berry_bushes", "beds", "toolboxes"]:
-		for node in get_tree().get_nodes_in_group(group):
+		for node in SpatialIndex.around(get_tree(), group, grown, 6.0):
 			if node != ignore and node is Node2D and grown.grow(6.0).has_point(node.global_position) and grown.intersects(GroundPlacement.pickup_rect(node)):
 				return {"ok": false, "amber": false, "text": "Something is in the way."}
 	for door in door_points():

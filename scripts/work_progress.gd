@@ -64,6 +64,7 @@ var _overlays: Dictionary = {}
 var _icons: Dictionary = {}
 var _tops: Dictionary = {}
 var _scan_left: float = 0.0
+var _view: Rect2 = Rect2()
 
 func _ready() -> void:
 	add_to_group("work_progress")
@@ -141,9 +142,23 @@ func end_time(target: Node2D, finished: bool = true) -> void:
 func _process(delta: float) -> void:
 	# Every blueprint and unfinished pit saw gets an overlay for its pips.
 	_scan_left -= delta
-	if _scan_left > 0.0:
+	var view: Rect2 = SpatialIndex.view_rect(get_viewport())
+	if _scan_left > 0.0 and view == _view:
 		return
+	_view = view
 	_scan_left = 0.2
+	_scan()
+
+# Overlays only for what is on the screen: one off it (with no bar running) goes, and comes back with its target.
+func _scan() -> void:
+	var view: Rect2 = SpatialIndex.view_rect(get_viewport())
+	var wanted: Dictionary = {}
 	for group in ["buildings", "pit_saws", "beds"]:
-		for node in get_tree().get_nodes_in_group(group):
+		for node in SpatialIndex.visible_nodes(get_tree(), group, view):
+			wanted[node.get_instance_id()] = true
 			overlay_for(node)
+	for id in _overlays.keys():
+		var overlay = _overlays[id]
+		if is_instance_valid(overlay) and not wanted.has(id) and overlay.idle_off_screen(view):
+			_overlays.erase(id)
+			overlay.queue_free()

@@ -478,7 +478,7 @@ func free_houses() -> int:
 # Beds in finished buildings that nobody has claimed.
 func _free_beds() -> int:
 	var n: int = 0
-	for building in get_tree().get_nodes_in_group("buildings"):
+	for building in SpatialIndex.counted(get_tree().get_nodes_in_group("buildings")):
 		n += building.free_beds()
 	return n
 

@@ -93,6 +93,11 @@ func _ready() -> void:
 	for entry in init_contents:
 		add_item(entry[0], entry[1] if entry.size() > 1 else 0, entry[2] if entry.size() > 2 else -1)
 	Ui.register_closable(Callable(self, "is_panel_open"), Callable(self, "close"), "the toolbox panel", Ui.TIER_PANEL)
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 var _click_outside: PanelClickOutside = null
 
@@ -279,6 +284,7 @@ func begin_carried(by: Node) -> void:
 	carrier = by
 	close()
 	remove_from_group("build_blockers")
+	SpatialIndex.refresh(self)
 	var shape_node: CollisionShape2D = get_node_or_null("Collision/Shape")
 	if shape_node != null:
 		shape_node.disabled = true
@@ -292,6 +298,7 @@ func end_carried(origin: Vector2) -> void:
 	var shape_node: CollisionShape2D = get_node_or_null("Collision/Shape")
 	if shape_node != null:
 		shape_node.disabled = false
+	SpatialIndex.refresh(self)
 	carrier = null
 	var tween: Tween = create_tween()
 	tween.tween_property(sprite, "position", Vector2.ZERO, 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)

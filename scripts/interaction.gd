@@ -177,7 +177,7 @@ func _process(_delta: float) -> void:
 		return
 	var candidates: Array = []
 	if player.is_free() or player.is_chopping_session():
-		candidates = _candidates()
+		candidates = _candidates(_spots())
 		# The object under the mouse (in reach) wins; otherwise the nearest one. With the prompt on hover
 		# only, the mouse counts while it is over the thing (not just for a few seconds after moving).
 		var mouse_known: bool = _mouse_moved_at > -999.0
@@ -251,7 +251,8 @@ func _tick_hold() -> void:
 	if _hold.get("pin", false) or _hold["source"] == "key":
 		c = current
 	else:
-		c = _target_at(_world_at(get_viewport().get_mouse_position()), _candidates(), true)
+		var at: Vector2 = _world_at(get_viewport().get_mouse_position())
+		c = _target_at(at, _candidates(_spots([at])), true)
 	# The target is gone, finished (a tree that is down, a plot that is cut) or has become something else: stop.
 	if c.is_empty() or _key_of(c) != _hold["key"] or _verb_text(c) != _hold["verb"]:
 		_end_hold()
@@ -329,7 +330,7 @@ func _water_cell() -> Variant:
 	var near: Vector2i = WaterMap.find_fresh_water_near(player.position, reach + 40.0)
 	if near.x > -9000 and WaterMap.distance_to_tile(player.position, near) <= reach:
 		return near
-	var sea: Vector2i = WaterMap.nearest_ocean(player.position)
+	var sea: Vector2i = WaterMap.nearest_ocean(player.position, reach)
 	if sea.x > -9000 and WaterMap.distance_to_tile(player.position, sea) <= reach:
 		return sea
 	return null
@@ -351,7 +352,7 @@ func _water_candidates(out: Array) -> void:
 # The colonists he can talk to. Lowest priority: anything else in reach (an item, a tree) is the target, and the colonist only wins
 # when he is the clear one; when he overlaps an item the chooser lists "Talk to Friend" beside it.
 func _colonist_candidates(out: Array) -> void:
-	for col in get_tree().get_nodes_in_group("colonists"):
+	for col in _group("colonists"):
 		if col.dead or not col.visible or ColonistHit.hidden_in_room(col):
 			continue
 		out.append(_candidate("talk", col, col.position + Vector2(0, -2), "", col.position + Vector2(0, -30), 0))
@@ -482,7 +483,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_chooser_confirm()
 			return
 		if event.shift_pressed and (player.held_tool == &"hammer" or not player.hands_occupied()):
-			current = _find_nearest(_candidates())
+			current = _find_nearest(_candidates(_spots()))
 		if current.is_empty():
 			return
 		# Two or more things to do close together and no mouse target: choose between them (one doable thing: just do it).
@@ -523,7 +524,7 @@ func _click(world: Vector2) -> void:
 			return
 	if not (player.is_free() or player.is_chopping_session()):
 		return
-	var all_candidates: Array = _candidates()
+	var all_candidates: Array = _candidates(_spots([world]))
 	var hit: Dictionary = _target_at(world, all_candidates, true)
 	var cycled: Dictionary = _cycle_target(all_candidates)
 	if not cycled.is_empty() and (hit.is_empty() or _is_pickup(hit)):
@@ -628,7 +629,7 @@ func _best_hit(hits: Array, by_centre: bool) -> Dictionary:
 
 # Tab: the next of the overlapping pickups, nearest first. Returns whether there was one to go to.
 func cycle_target() -> bool:
-	var candidates: Array = _candidates()
+	var candidates: Array = _candidates(_spots())
 	var mouse_world: Vector2 = _world_at(_mouse_screen)
 	var use_mouse: bool = _hovered and not current.is_empty()
 	var origin: Vector2 = mouse_world if use_mouse else player.position
@@ -840,7 +841,7 @@ func _find_nearest(candidates: Array) -> Dictionary:
 # The door of a finished Storage: "[E] Enter" while the mouse is on the door, and a click on it. (E pressed away
 # from the door keeps doing the plank and log jobs of the Storage; with nothing else to do beside it, it goes in.)
 func _storage_door_candidates(out: Array) -> void:
-	for st in get_tree().get_nodes_in_group("storages"):
+	for st in _group("storages"):
 		var door: Vector2 = st.door_position()
 		# (Above the stock readout.)
 		var above: Vector2 = st.global_position + Vector2(0, -50)
@@ -854,7 +855,7 @@ func _dig_text(pit) -> String:
 # offered): Shift+E on the nearest, Shift+click on the one clicked.
 func _dismantle_candidates() -> Array:
 	var out: Array = []
-	for node in Dismantle.all(get_tree()):
+	for node in Dismantle.all(get_tree(), _near, _reach()):
 		var p: Vector2 = node.interact_point()
 		out.append(_candidate("dismantle", node, p, "", p + Vector2(0, -34), 2))
 	return out
@@ -862,17 +863,36 @@ func _dismantle_candidates() -> Array:
 # Shift with empty hands: a wooden bed with bedding on it offers to give one bundle back.
 func _bedding_removal_candidates() -> Array:
 	var out: Array = []
-	for bed in get_tree().get_nodes_in_group("beds"):
+	for bed in _group("beds"):
 		if bed.is_wooden() and bed.bedding_count() > 0:
 			var bp: Vector2 = bed.interact_point()
 			out.append(_candidate("remove_bedding", bed, bp, "", bed.global_position + Vector2(0, -BundleArt.used_height(bed.sprite.texture) - 4.0), 2))
 	return out
 
 # What can be used from where he stands: the candidates of the place he is in (inside a building only those of its room, outdoors only the outdoor ones).
-func _candidates() -> Array:
+func _candidates(spots: Array = []) -> Array:
 	var inside: bool = player.inside_building != null
 	var rooms = load("res://scripts/building_interior.gd")
-	return _all_candidates().filter(func(c: Dictionary) -> bool: return rooms.is_interior_point(c["point"]) == inside)
+	_near = spots
+	var found: Array = _all_candidates()
+	_near = []
+	return found.filter(func(c: Dictionary) -> bool: return rooms.is_interior_point(c["point"]) == inside)
+
+# ONLY WHAT IS NEAR IS LOOKED AT. A prompt, the outline or a click can only be about something within reach of his feet or under the mouse, so the candidates are gathered
+# round those points (_spots) from the SpatialIndex, in the same order as from the whole groups. With no points (the self-checks) everything is gathered, as before.
+# NEAR_MARGIN is more than any thing's picture or standing spot reaches from where it stands; far-reaching solid things (a pier) are always looked at.
+const NEAR_MARGIN: float = 96.0
+var _near: Array = []
+
+func _reach() -> float:
+	return maxf(interaction_radius, click_radius) + NEAR_MARGIN
+
+# His feet, the mouse, and whatever else the caller points at.
+func _spots(also: Array = []) -> Array:
+	return [player.position, _world_at(_mouse_screen)] + also
+
+func _group(group: String) -> Array:
+	return SpatialIndex.near(get_tree(), group, _near, _reach())
 
 # Dragging a LARGE STONE (not a log: it is a different item, heavy_item.gd): hand it to a blueprint that lists it, stand it in a Storage's yard, put it down, or be told it is too
 # big to take indoors. It is never offered to a pit saw, a sawmill, the log stock or a fire.
@@ -890,13 +910,13 @@ func _stone_drag_candidates() -> Array:
 	var out: Array = []
 	if player.inside_building == null:
 		var near_site: bool = false
-		for bp_node in get_tree().get_nodes_in_group("buildings"):
+		for bp_node in _group("buildings"):
 			if bp_node.state != bp_node.State.BUILT and bp_node.material_missing(&"large_stone") > 0:
 				var bp_p: Vector2 = bp_node.interact_point()
 				out.append(_candidate("deliver_stone", bp_node, bp_p, "", bp_node.global_position + Vector2(0, -44), 2))
 				if player.position.distance_to(bp_p) <= interaction_radius:
 					near_site = true
-		for st in get_tree().get_nodes_in_group("storages"):
+		for st in _group("storages"):
 			var sp: Vector2 = st.interact_point()
 			out.append(_candidate("store_stone", st, sp, "E / click: Stand it in the yard", sp + Vector2(0, -34)))
 			if player.position.distance_to(sp) <= interaction_radius:
@@ -905,7 +925,7 @@ func _stone_drag_candidates() -> Array:
 			_swap_candidates(out)
 		if not near_site:
 			out.append(_candidate("drop_stone", null, player.position, "E: Drop large stone", player.position + Vector2(0, -22), 0))
-		for house in get_tree().get_nodes_in_group("buildings"):
+		for house in _group("buildings"):
 			if house.state == house.State.BUILT and house.capacity > 0:
 				out.append(_candidate("enter", house, house.door_position(), "", house.global_position + Vector2(0, -34)))
 	return out
@@ -917,7 +937,7 @@ func _all_candidates() -> Array:
 	if Input.is_key_pressed(KEY_SHIFT) and not player.hands_occupied():
 		var removal: Array = _bedding_removal_candidates()
 		# A campfire with a stone on it: Shift+E takes the stone off.
-		for fire in get_tree().get_nodes_in_group("campfires"):
+		for fire in _group("campfires"):
 			if fire.stone:
 				var fp: Vector2 = fire.interact_point()
 				removal.append(_candidate("campfire_take_stone", fire, fp, "", fp + Vector2(0, -34), 2))
@@ -930,13 +950,13 @@ func _all_candidates() -> Array:
 		var near_site: bool = false
 		# a blueprint that lists logs (the pier): the log goes into it
 		if player.dragging_log() and player.inside_building == null:
-			for bp_node in get_tree().get_nodes_in_group("buildings"):
+			for bp_node in _group("buildings"):
 				if bp_node.state != bp_node.State.BUILT and bp_node.material_missing(&"log") > 0:
 					var bp_p: Vector2 = bp_node.interact_point()
 					out.append(_candidate("deliver_log", bp_node, bp_p, "", bp_node.global_position + Vector2(0, -44), 2))
 					if player.position.distance_to(bp_p) <= interaction_radius:
 						near_site = true
-		for pit in get_tree().get_nodes_in_group("pit_saws"):
+		for pit in _group("pit_saws"):
 			var p: Vector2 = pit.interact_point()
 			if pit.can_dig():
 				# Not dug yet: E says to put the log down first.
@@ -945,12 +965,12 @@ func _all_candidates() -> Array:
 				out.append(_candidate("pit_load", pit, p, "E / click: Load log", p + Vector2(0, -34)))
 			if player.position.distance_to(p) <= interaction_radius:
 				near_site = true
-		for mill in get_tree().get_nodes_in_group("sawmills"):
+		for mill in _group("sawmills"):
 			var p: Vector2 = mill.interact_point()
 			out.append(_candidate("sawmill_load", mill, p, "E / click: Load log", p + Vector2(0, -34)))
 			if player.position.distance_to(p) <= interaction_radius:
 				near_site = true
-		for st in get_tree().get_nodes_in_group("storages"):
+		for st in _group("storages"):
 			var p: Vector2 = st.interact_point()
 			out.append(_candidate("store_log", st, p, "E / click: Store log", p + Vector2(0, -34)))
 			if player.position.distance_to(p) <= interaction_radius:
@@ -960,13 +980,13 @@ func _all_candidates() -> Array:
 		if not near_site:
 			# The fallback: anything else within reach (picking it up) beats it.
 			out.append(_candidate("drop", null, player.position, "E: Drop log", player.position + Vector2(0, -22), 0))
-		for fire in get_tree().get_nodes_in_group("campfires"):
+		for fire in _group("campfires"):
 			var fuel_p: Vector2 = fire.interact_point()
 			out.append(_candidate("campfire_fuel", fire, fuel_p, "", fuel_p + Vector2(0, -34), 2))
 			if player.position.distance_to(fuel_p) <= interaction_radius:
 				near_site = true
 		# A house: with a log in tow he cannot go in (the message says so).
-		for house in get_tree().get_nodes_in_group("buildings"):
+		for house in _group("buildings"):
 			if house.state == house.State.BUILT and house.capacity > 0:
 				out.append(_candidate("enter", house, house.door_position(), "", house.global_position + Vector2(0, -34)))
 		_storage_door_candidates(out)
@@ -977,7 +997,7 @@ func _all_candidates() -> Array:
 	_water_candidates(out)
 	_colonist_candidates(out)
 	_voyage_candidates(out)
-	for tree in get_tree().get_nodes_in_group("trees"):
+	for tree in SpatialIndex.trees_and_logs_near(get_tree(), _near, _reach()):
 		if tree.is_standing():
 			out.append(_candidate("tree", tree, tree.position, "E / click: Chop", tree.position + Vector2(0, -36)))
 		elif tree.is_felled():
@@ -986,7 +1006,7 @@ func _all_candidates() -> Array:
 			var trunk: Node2D = tree.log_node()
 			var middle: Vector2 = trunk.global_position + Vector2.UP.rotated(trunk.global_rotation) * 7.0
 			out.append(_candidate("log", tree, middle, "E / click: Take log", middle + Vector2(0, -16)))
-	for pit in get_tree().get_nodes_in_group("pit_saws"):
+	for pit in _group("pit_saws"):
 		var p: Vector2 = pit.interact_point()
 		if pit.can_dig():
 			out.append(_candidate("pit_dig", pit, p, _dig_text(pit), p + Vector2(0, -34)))
@@ -1016,30 +1036,30 @@ func _all_candidates() -> Array:
 	# Planks, one at a time. Empty hands: take one from the Sawmill's output, a pile on the
 	# ground (not one the Hauler has claimed) or the Storage. With a plank: store it, or add it
 	# to a pile that has room (delivering / storing beat adding to a pile).
-	for mill in get_tree().get_nodes_in_group("sawmills"):
+	for mill in _group("sawmills"):
 		if not carrying and mill.planks_ready > 0:
 			var p: Vector2 = mill.interact_point()
 			out.append(_candidate("take_plank", mill, p, "E / click: Take plank", p + Vector2(0, -34)))
-	for st in get_tree().get_nodes_in_group("storages"):
+	for st in _group("storages"):
 		var p: Vector2 = st.interact_point()
 		if carrying:
 			if st.plank_room() > 0:
 				out.append(_candidate("store_plank", st, p, "E / click: Store plank", p + Vector2(0, -34), 2))
 		elif st.planks_stored > 0:
 			out.append(_candidate("take_plank", st, p, "E / click: Take plank", p + Vector2(0, -34)))
-	for pile in get_tree().get_nodes_in_group("plank_piles"):
+	for pile in _group("plank_piles"):
 		var p: Vector2 = pile.global_position
 		if carrying:
 			if not pile.is_full():
 				out.append(_candidate("add_to_pile", pile, p, "E / click: Add to pile", p + Vector2(0, -26)))
 		elif pile.available() > 0:
 			out.append(_candidate("take_plank", pile, p, "E / click: Take plank", p + Vector2(0, -26)))
-	for blade in get_tree().get_nodes_in_group("saw_blades"):
+	for blade in _group("saw_blades"):
 		var p: Vector2 = blade.interact_point()
 		out.append(_candidate("take_blade", blade, p, "E / click: Take saw blade", p + Vector2(0, -22)))
 	_tool_candidates(out)
 	# The toolbox: E opens it with empty hands, puts away a tool or accepted item in the hands, closes it when it is open.
-	for box in get_tree().get_nodes_in_group("toolboxes"):
+	for box in _group("toolboxes"):
 		if box.is_carried():
 			continue
 		var xp: Vector2 = box.interact_point()
@@ -1047,7 +1067,7 @@ func _all_candidates() -> Array:
 		# (E on it ALWAYS opens its panel, whatever is in the hands; the panel has a "Put away" button.)
 		out.append(_candidate("toolbox_close" if box.is_open else "toolbox_open", box, xp, "", xa, 2))
 	# Piles of bundles: with a bundle in hand it joins the pile (the third makes a bed); otherwise he takes one.
-	for pile in get_tree().get_nodes_in_group("bundle_piles"):
+	for pile in _group("bundle_piles"):
 		var pp: Vector2 = pile.interact_point()
 		if player.held_tool == &"bundle":
 			if not pile.is_full():
@@ -1055,7 +1075,7 @@ func _all_candidates() -> Array:
 		else:
 			out.append(_candidate("take_bundle_pile", pile, pp, "", pp + Vector2(0, -20)))
 	# Grinding stone and campfire.
-	for q in get_tree().get_nodes_in_group("grinding_stones"):
+	for q in _group("grinding_stones"):
 		var qp: Vector2 = q.interact_point()
 		var qa: Vector2 = qp + Vector2(0, -34)
 		if player.held_tool == &"wheat_sheaf":
@@ -1063,11 +1083,11 @@ func _all_candidates() -> Array:
 		elif not player.hands_occupied():
 			out.append(_candidate("grinding_stone_take" if q.flour_out > 0 else "grinding_stone_grind", q, qp, "", qa, 2))
 	if player.hands_occupied() and player.table_takes(player.held_tool):
-		for table in get_tree().get_nodes_in_group("tables"):
+		for table in _group("tables"):
 			if table.has_room():
 				var tp: Vector2 = table.interact_point()
 				out.append(_candidate("table_put", table, tp, "", tp + Vector2(0, -34), 1))
-	for board in get_tree().get_nodes_in_group("dough_boards"):
+	for board in _group("dough_boards"):
 		var bp: Vector2 = board.interact_point()
 		var ba: Vector2 = bp + Vector2(0, -34)
 		match player.held_tool:
@@ -1080,7 +1100,7 @@ func _all_candidates() -> Array:
 					# Dough first; both flour and water: knead; otherwise the board itself is picked up.
 					var board_kind: String = "board_take" if board.dough else ("board_knead" if (board.has_flour and board.has_water) else "board_pickup")
 					out.append(_candidate(board_kind, board, bp, "", ba, 2))
-	for fire in get_tree().get_nodes_in_group("campfires"):
+	for fire in _group("campfires"):
 		var fp: Vector2 = fire.interact_point()
 		var fa: Vector2 = fp + Vector2(0, -34)
 		match player.held_tool:
@@ -1098,25 +1118,25 @@ func _all_candidates() -> Array:
 			out.append(_candidate("campfire_take_food", fire, fp, "", fa, 2))
 	# Clay deposits (outdoors only): with the shovel in hand, hold E to dig clay. The charcoal burns and bloomeries (hidden until the star is unlocked; they only exist after): load, light, collect.
 	if player.inside_building == null:
-		for deposit in get_tree().get_nodes_in_group("clay_deposits"):
+		for deposit in _group("clay_deposits"):
 			var clay_p: Vector2 = deposit.interact_point()
 			out.append(_candidate("clay_dig", deposit, clay_p, "", clay_p + Vector2(0, -30), 2))
-		for works in get_tree().get_nodes_in_group("fire_works"):
+		for works in _group("fire_works"):
 			var works_p: Vector2 = works.interact_point()
 			for verb in works.actions_for(player):
 				out.append(_candidate(verb, works, works_p, "", works_p + Vector2(0, -34), 2))
 	# Boulders (outdoors only): with the hammer in hand, hold E to quarry. Large stones: empty hands drag one; a dragged one is delivered to a blueprint that needs it.
 	if player.inside_building == null:
-		for boulder in get_tree().get_nodes_in_group("boulders"):
+		for boulder in _group("boulders"):
 			var quarry_p: Vector2 = boulder.interact_point()
 			out.append(_candidate("quarry", boulder, quarry_p, "", quarry_p + Vector2(0, -34), 2))
 		if not player.dragging_stone():
-			for stone in get_tree().get_nodes_in_group("large_stones"):
+			for stone in _group("large_stones"):
 				if not stone.is_queued_for_deletion() and not stone.is_claimed():
 					var stone_p: Vector2 = stone.interact_point()
 					out.append(_candidate("drag_stone", stone, stone_p, "", stone_p + Vector2(0, -22), 2))
 	# The forge: holding a worn tool, E (held) mends it; the panel (make tools, the Smith's queue) opens with empty hands or anything else.
-	for forge in get_tree().get_nodes_in_group("forges"):
+	for forge in _group("forges"):
 		var forge_p: Vector2 = forge.interact_point()
 		var forge_a: Vector2 = forge_p + Vector2(0, -34)
 		if forge.is_open:
@@ -1136,19 +1156,19 @@ func _all_candidates() -> Array:
 		else:
 			out.append(_candidate("forge_open", forge, forge_p, "", forge_a, 2))
 	# Berry bushes: with the basket in hand E picks a berry (the message says if there is no basket / it is full).
-	for bush in get_tree().get_nodes_in_group("berry_bushes"):
+	for bush in _group("berry_bushes"):
 		if bush.is_ripe() and (bush.claimed_by == null or bush.claimed_by == player):
 			var bsp: Vector2 = bush.interact_point()
 			out.append(_candidate("pick", bush, bsp, "", bsp + Vector2(0, -20)))
 	# Tall grass he can pull (no tool needed, but empty hands).
-	for patch in get_tree().get_nodes_in_group("grass_patches"):
+	for patch in _group("grass_patches"):
 		if patch.is_tall() and (patch.claimed_by == null or patch.claimed_by == player):
 			var gp: Vector2 = patch.interact_point()
 			out.append(_candidate("pull", patch, gp, "", gp + Vector2(0, -22)))
 	# Beds. E with empty hands sleeps in one. A grass / hay bed: a click breaks it up (empty hands, two presses).
 	# A wooden bed: a bundle in hand is added to its bedding (E or a click), and Shift+E / Shift+click with empty
 	# hands takes one off.
-	for bed in get_tree().get_nodes_in_group("beds"):
+	for bed in _group("beds"):
 		var bp: Vector2 = bed.interact_point()
 		var above: Vector2 = bed.global_position + Vector2(0, -BundleArt.used_height(bed.sprite.texture) - 4.0)
 		if bed.is_wooden():
@@ -1176,7 +1196,7 @@ func _all_candidates() -> Array:
 			out.append(_candidate("sleep_floor", null, player.position, "", player.position + Vector2(0, -24), 0))
 		if room.kind == "mine" and not player.hands_occupied():
 			# empty hands: E on a placed torch takes it off the wall or the floor
-			for torch_node in get_tree().get_nodes_in_group("torches"):
+			for torch_node in _group("torches"):
 				if is_instance_valid(torch_node) and not torch_node.is_queued_for_deletion() and room.rect_world().has_point(torch_node.global_position):
 					var take_c: Dictionary = _candidate("take_torch", room, torch_node.interact_point(), "", torch_node.global_position + Vector2(0, -34), 2)
 					take_c["torch_node"] = torch_node
@@ -1190,15 +1210,15 @@ func _all_candidates() -> Array:
 				out.append(torch_c)
 	else:
 		# A finished house: E or a click on the door or the house goes in (walking to the door first).
-		for house in get_tree().get_nodes_in_group("buildings"):
+		for house in _group("buildings"):
 			if house.state != house.State.BUILT or house.capacity <= 0:
 				continue
 			var door: Vector2 = house.door_position()
 			out.append(_candidate("enter", house, door, "", house.global_position + Vector2(0, -34)))
-		for entrance in get_tree().get_nodes_in_group("mine_entrances"):
+		for entrance in _group("mine_entrances"):
 			out.append(_candidate("enter", entrance, entrance.door_position(), "", entrance.global_position + Vector2(0, -52)))
 		_storage_door_candidates(out)
-	for b in get_tree().get_nodes_in_group("buildings"):
+	for b in _group("buildings"):
 		if b.state == b.State.BUILT:
 			continue
 		var p: Vector2 = b.interact_point()
@@ -1217,11 +1237,11 @@ func _all_candidates() -> Array:
 		else:
 			out.append(_candidate("hammer", b, p, "E / click: Hammer", b.global_position + Vector2(0, -44)))
 	# Rocky mounds: E, or a click from anywhere, opens the mound's panel (where the mine is ordered).
-	for mound in get_tree().get_nodes_in_group("rocky_mounds"):
+	for mound in _group("rocky_mounds"):
 		var near_side: Vector2 = mound.global_position + Vector2(0.0, 8.0)
 		out.append(_candidate("mound_close" if mound.panel.is_open else "mound_open", mound, near_side, "", mound.global_position + Vector2(0, -40), 0))
 	# Crates: E (or a click) opens the inventory panel, and closes it again.
-	for crate in get_tree().get_nodes_in_group("crates"):
+	for crate in _group("crates"):
 		var cp: Vector2 = crate.interact_point()
 		out.append(_candidate("crate_close" if crate.is_panel_open() else "crate_use", crate, cp, "", crate.global_position + Vector2(0, -40)))
 	# With berries in the basket, E on empty ground eats one (anything nearer to act on wins).
@@ -1229,7 +1249,7 @@ func _all_candidates() -> Array:
 		out.append(_candidate("eat", null, player.position, "", player.position + Vector2(0, -24), 0))
 	# With the hammer in hand, a finished construction says how to take it apart.
 	if player.held_tool == &"hammer":
-		for node in Dismantle.all(get_tree()):
+		for node in Dismantle.all(get_tree(), _near, _reach()):
 			if node.is_in_group("buildings") and node.state != node.State.BUILT:
 				continue
 			if node.is_in_group("pit_saws") and not node.is_built():
@@ -1240,7 +1260,7 @@ func _all_candidates() -> Array:
 
 # The tools lying on the ground (the hammer, the shovel and the axe).
 func _tool_candidates(out: Array) -> void:
-	for item in get_tree().get_nodes_in_group("ground_items"):
+	for item in _group("ground_items"):
 		var ip: Vector2 = item.interact_point()
 		var ia: Vector2 = ip + Vector2(0, -16)
 		# A seed bag in his hands and another on the ground: E moves its seeds in (before swapping).
@@ -1250,11 +1270,11 @@ func _tool_candidates(out: Array) -> void:
 		if player.held_tool == &"seed_bag" and item.kind == &"wheat_sheaf":
 			out.append(_candidate("thresh", item, ip, "", ia, 2))
 		out.append(_candidate("take_item", item, ip, "", ia))
-	for basket in get_tree().get_nodes_in_group("baskets"):
+	for basket in _group("baskets"):
 		var bp: Vector2 = basket.interact_point()
 		out.append(_candidate("take_basket", basket, bp, "", bp + Vector2(0, -16)))
 	for tool_group in ["hammers", "shovels", "axes"]:
-		for item in get_tree().get_nodes_in_group(tool_group):
+		for item in _group(tool_group):
 			var p: Vector2 = item.interact_point()
 			var tool_name: String = TOOL_OF_GROUP[tool_group]
 			out.append(_candidate("take_" + tool_name, item, p, "E / click: Take " + tool_name, p + Vector2(0, -16)))
@@ -1262,26 +1282,26 @@ func _tool_candidates(out: Array) -> void:
 # While he drags a log (swap_on_pickup): everything he could pick up instead, which puts the log
 # down first.
 func _swap_candidates(out: Array) -> void:
-	for pile in get_tree().get_nodes_in_group("plank_piles"):
+	for pile in _group("plank_piles"):
 		if pile.available() > 0:
 			var p: Vector2 = pile.global_position
 			out.append(_candidate("take_plank", pile, p, "E / click: Take plank", p + Vector2(0, -26)))
-	for mill in get_tree().get_nodes_in_group("sawmills"):
+	for mill in _group("sawmills"):
 		if mill.planks_ready > 0:
 			var p: Vector2 = mill.interact_point()
 			out.append(_candidate("take_plank", mill, p, "E / click: Take plank", p + Vector2(0, -34)))
-	for st in get_tree().get_nodes_in_group("storages"):
+	for st in _group("storages"):
 		if st.planks_stored > 0:
 			var p: Vector2 = st.interact_point()
 			out.append(_candidate("take_plank", st, p, "E / click: Take plank", p + Vector2(0, -34)))
-	for blade in get_tree().get_nodes_in_group("saw_blades"):
+	for blade in _group("saw_blades"):
 		var p: Vector2 = blade.interact_point()
 		out.append(_candidate("take_blade", blade, p, "E / click: Take saw blade", p + Vector2(0, -22)))
 	_tool_candidates(out)
-	for pile in get_tree().get_nodes_in_group("bundle_piles"):
+	for pile in _group("bundle_piles"):
 		var gp: Vector2 = pile.interact_point()
 		out.append(_candidate("take_bundle_pile", pile, gp, "", gp + Vector2(0, -20)))
-	for tree in get_tree().get_nodes_in_group("trees"):
+	for tree in SpatialIndex.trees_and_logs_near(get_tree(), _near, _reach()):
 		if tree != player.drag_tree and tree.is_delimbed() and tree.log_node() != null:
 			var trunk: Node2D = tree.log_node()
 			var middle: Vector2 = trunk.global_position + Vector2.UP.rotated(trunk.global_rotation) * 7.0
@@ -1539,7 +1559,7 @@ func _chooser_actions() -> Array:
 	var here: Vector2 = player.position
 	var list: Array = []
 	var seen: Dictionary = {}
-	for c in _candidates():
+	for c in _candidates(_spots()):
 		if not Actions.supported(c) or c["mode"] == "click" or c["mode"] == "hover":
 			continue
 		# (Talking to a colonist joins a choice only beside an item: next to a tree or a plot he does not get in the way of the work.)

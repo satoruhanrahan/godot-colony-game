@@ -15,7 +15,7 @@ const SPACING: float = 12.0
 static func nearest_open_pile(tree: SceneTree, point: Vector2, radius: float):
 	var best = null
 	var best_dist: float = INF
-	for pile in tree.get_nodes_in_group("plank_piles"):
+	for pile in SpatialIndex.near(tree, "plank_piles", [point], radius):
 		if pile.count >= MAX_PER_PILE:
 			continue
 		var d: float = pile.global_position.distance_to(point)
@@ -27,7 +27,7 @@ static func nearest_open_pile(tree: SceneTree, point: Vector2, radius: float):
 # Planks lying in piles within `radius` of `point`.
 static func planks_within(tree: SceneTree, point: Vector2, radius: float) -> int:
 	var total: int = 0
-	for pile in tree.get_nodes_in_group("plank_piles"):
+	for pile in SpatialIndex.near(tree, "plank_piles", [point], radius):
 		if pile.global_position.distance_to(point) <= radius:
 			total += pile.count
 	return total
@@ -46,7 +46,7 @@ static func free_spot(tree: SceneTree, near: Vector2, map_rect: Rect2, fallback:
 # Is an item (pile, blade, tool) lying within `distance` of this point?
 static func _pile_closer_than(tree: SceneTree, p: Vector2, distance: float) -> bool:
 	for group in ITEM_GROUPS:
-		for item in tree.get_nodes_in_group(group):
+		for item in SpatialIndex.around(tree, group, Rect2(p, Vector2.ZERO), distance):
 			if item.global_position.distance_to(p) < distance:
 				return true
 	return false
@@ -55,7 +55,7 @@ static func _pile_closer_than(tree: SceneTree, p: Vector2, distance: float) -> b
 # over it)?
 static func item_in_rect(tree: SceneTree, rect: Rect2) -> bool:
 	for group in ITEM_GROUPS:
-		for item in tree.get_nodes_in_group(group):
+		for item in SpatialIndex.around(tree, group, rect, 0.0):
 			if rect.has_point(item.global_position):
 				return true
 	return false
@@ -96,7 +96,7 @@ static func spawn_bundle_pile(parent: Node, spot: Vector2, age: float):
 static func nearest_open_bundle_pile(tree: SceneTree, point: Vector2, radius: float):
 	var best = null
 	var best_dist: float = INF
-	for pile in tree.get_nodes_in_group("bundle_piles"):
+	for pile in SpatialIndex.near(tree, "bundle_piles", [point], radius):
 		if pile.is_full():
 			continue
 		var d: float = pile.global_position.distance_to(point)
@@ -109,7 +109,7 @@ static func nearest_open_bundle_pile(tree: SceneTree, point: Vector2, radius: fl
 # else a new pile of 1.
 static func put_bundle(tree: SceneTree, parent: Node, near: Vector2, merge_radius: float, map_rect: Rect2, fallback: Vector2, age: float):
 	# A pile of two in a house that cannot fit another bed takes no third bundle (it says so, once).
-	for blocked in tree.get_nodes_in_group("bundle_piles"):
+	for blocked in SpatialIndex.near(tree, "bundle_piles", [near], merge_radius):
 		if blocked.global_position.distance_to(near) <= merge_radius and blocked.count() >= 2 and blocked.is_full() and blocked._house_is_full():
 			blocked.say_no_room()
 			break

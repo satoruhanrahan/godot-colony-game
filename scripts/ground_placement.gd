@@ -90,7 +90,7 @@ static func is_free(tree: SceneTree, point: Vector2, size: Vector2, map_rect: Re
 		return false
 	if Footprints.rect_blocked(tree, feet):
 		return false
-	for r in Footprints.base_rects(tree):
+	for r in Footprints.base_rects_near(tree, Rect2(p, Vector2.ZERO).grow(2.0)):
 		if r.grow(2.0).has_point(p):
 			return false
 	# a large item is not put on tilled ground
@@ -101,7 +101,7 @@ static func is_free(tree: SceneTree, point: Vector2, size: Vector2, map_rect: Re
 	var radius: float = maxf(MIN_RADIUS, maxf(size.x, size.y) * 0.5 * 0.85)
 	var centre: Vector2 = p + Vector2(0, -size.y * 0.5)
 	for group in ITEM_GROUPS:
-		for item in tree.get_nodes_in_group(group):
+		for item in SpatialIndex.around(tree, group, Rect2(p, Vector2.ZERO), 60.0):
 			if item == ignore or not item is Node2D or item.is_queued_for_deletion():
 				continue
 			if item.global_position.distance_to(p) > 60.0:
@@ -124,6 +124,12 @@ static func find_free_ground_near(tree: SceneTree, near: Vector2, size: Vector2 
 	var start: Vector2 = near.round()
 	if is_free(tree, start, size, map_rect, ignore):
 		return start
+	# A search tries hundreds of spots: what stands round it is looked up once, for all of them.
+	var free: Callable = func(p: Vector2) -> bool: return is_free(tree, p, size, map_rect, ignore)
+	var surroundings: Surroundings = null   # (kept here: a Callable alone does not keep it alive)
+	if not SpatialIndex.full_scan:
+		surroundings = Surroundings.new(tree, start, size, map_rect, max_radius, ignore)
+		free = surroundings.open_at
 	var step: float = 4.0
 	var ring: int = 1
 	while ring * step <= max_radius:
@@ -132,7 +138,72 @@ static func find_free_ground_near(tree: SceneTree, near: Vector2, size: Vector2 
 		for k in count:
 			var angle: float = TAU * float(k) / float(count) + (PI / float(count) if ring % 2 == 0 else 0.0)
 			var p: Vector2 = (start + Vector2.from_angle(angle) * radius).round()
-			if is_free(tree, p, size, map_rect, ignore):
+			if free.call(p):
 				return p
 		ring += 1
 	return Vector2.INF
+
+# What stands round one search, gathered once: free(point) answers exactly as is_free() does for any point within the search (the check compares them).
+class Surroundings extends RefCounted:
+	var size: Vector2
+	var inset: Rect2
+	var solid: Array[Rect2] = []   # the ground that blocks: footprints of solid things and of standing trees
+	var bases: Array[Rect2] = []   # their collision bases, grown by 2
+	var items: Array = []          # [where it lies, the middle of its pickup shape, its radius]
+	var plots: Node = null
+	var radius: float
+
+	func _init(tree: SceneTree, start: Vector2, item_size: Vector2, map_rect: Rect2, max_radius: float, ignore: Node) -> void:
+		var own: GDScript = load("res://scripts/ground_placement.gd")
+		size = item_size
+		inset = Rect2(map_rect.position + Vector2(4, 8), map_rect.size - Vector2(8, 8))
+		radius = maxf(MIN_RADIUS, maxf(size.x, size.y) * 0.5 * 0.85)
+		# (every spot tried is within max_radius of the start, plus the rounding; its feet reach half the item's width further)
+		var reach: float = max_radius + 2.0
+		var area := Rect2(start - Vector2(reach, reach), Vector2(reach, reach) * 2.0)
+		var feet_area: Rect2 = area.grow(maxf(size.x, 8.0) * 0.5 + 4.0)
+		for node in SpatialIndex.around(tree, "build_blockers", feet_area, SpatialIndex.SOLID_REACH):
+			solid.append(Footprints.blocker_rect(node))
+		for node in SpatialIndex.around(tree, "trees", feet_area, SpatialIndex.SOLID_REACH):
+			if node.has_node("Trunk"):
+				solid.append(Footprints.tree_rect(node))
+		for r in Footprints.base_rects_near(tree, area.grow(2.0)):
+			bases.append(r.grow(2.0))
+		var listed: Dictionary = {}
+		for group in ITEM_GROUPS:
+			for item in SpatialIndex.around(tree, group, area, 60.0):
+				if item == ignore or listed.has(item) or not item is Node2D or item.is_queued_for_deletion():
+					continue
+				listed[item] = true
+				items.append([item.global_position, own.pickup_center(item), own.pickup_radius(item)])
+		if size.x >= 14.0:
+			var found: Node = tree.get_first_node_in_group("plot_manager")
+			if found != null and found.has_method("plot_at"):
+				plots = found
+
+	func open_at(point: Vector2) -> bool:
+		var p: Vector2 = point.round()
+		var mine: MineInterior = MineInterior.at_point(p)
+		if mine != null and not (mine.is_floor_at(p) and mine.is_floor_at(p + Vector2(-5.0, 0.0)) and mine.is_floor_at(p + Vector2(5.0, 0.0))):
+			return false
+		if not inset.has_point(p):
+			return false
+		var feet := Rect2(p - Vector2(maxf(size.x, 8.0) * 0.5, 3), Vector2(maxf(size.x, 8.0), 4))
+		if WaterMap.rect_has_water(feet.grow(1.0)):
+			return false
+		for r in solid:
+			if feet.intersects(r):
+				return false
+		for r in bases:
+			if r.has_point(p):
+				return false
+		if plots != null and plots.plot_at(p):
+			return false
+		var centre: Vector2 = p + Vector2(0, -size.y * 0.5)
+		for item in items:
+			SpatialIndex.objects_visited += 1
+			if item[0].distance_to(p) > 60.0:
+				continue
+			if item[1].distance_to(centre) < radius + item[2]:
+				return false
+		return true

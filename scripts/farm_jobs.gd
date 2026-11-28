@@ -78,7 +78,7 @@ static func seeds_in_stock(tree: SceneTree, ai) -> int:
 		for e in box.contents:
 			if e["kind"] == &"seed_bag":
 				n += int(e["amount"])
-	for item in tree.get_nodes_in_group("ground_items"):
+	for item in SpatialIndex.items(tree, [&"seed_bag"]):
 		if item.kind == &"seed_bag" and not item.is_queued_for_deletion() and not _on_table(item):
 			n += item.amount()
 	for crate in tree.get_nodes_in_group("crates"):
@@ -96,7 +96,7 @@ static func bag_exists(tree: SceneTree, ai) -> bool:
 	for box in tree.get_nodes_in_group("toolboxes"):
 		if box.kinds().has(&"seed_bag"):
 			return true
-	for item in tree.get_nodes_in_group("ground_items"):
+	for item in SpatialIndex.items(tree, [&"seed_bag"]):
 		if item.kind == &"seed_bag" and not item.is_queued_for_deletion() and not _on_table(item):
 			return true
 	for crate in tree.get_nodes_in_group("crates"):
@@ -105,7 +105,7 @@ static func bag_exists(tree: SceneTree, ai) -> bool:
 	return false
 
 static func ground_sheaves(tree: SceneTree) -> Array:
-	return tree.get_nodes_in_group("ground_items").filter(func(i) -> bool: return i.kind == &"wheat_sheaf" and not i.is_queued_for_deletion() and i.visible and not _on_table(i))
+	return SpatialIndex.items(tree, [&"wheat_sheaf"]).filter(func(i) -> bool: return i.kind == &"wheat_sheaf" and not i.is_queued_for_deletion() and i.visible and not _on_table(i))
 
 static func sheaves_in_stock(tree: SceneTree) -> int:
 	var n: int = ground_sheaves(tree).size()
@@ -147,7 +147,7 @@ static func seed_room(tree: SceneTree, ai) -> int:
 			if e["kind"] == &"seed_bag":
 				bags += 1
 				room += maxi(cap, int(e["amount"]))
-	for item in tree.get_nodes_in_group("ground_items"):
+	for item in SpatialIndex.items(tree, [&"seed_bag"]):
 		if item.kind == &"seed_bag" and not item.is_queued_for_deletion() and not _on_table(item):
 			bags += 1
 			room += maxi(cap, item.amount())
@@ -173,7 +173,7 @@ static func bag_with_room(tree: SceneTree, ai) -> bool:
 		for e in box.contents:
 			if e["kind"] == &"seed_bag" and int(e["amount"]) + per <= cap:
 				return true
-	for item in tree.get_nodes_in_group("ground_items"):
+	for item in SpatialIndex.items(tree, [&"seed_bag"]):
 		if item.kind == &"seed_bag" and not item.is_queued_for_deletion() and not _on_table(item) and item.amount() + per <= cap:
 			return true
 	return false

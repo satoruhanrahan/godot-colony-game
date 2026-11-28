@@ -470,16 +470,21 @@ func hide_from_room() -> void:
 
 # The nearest ripe bush nobody has reserved (and that he has not given up on), or null.
 func _find_ripe_bush():
+	var usable := func(candidate) -> bool:
+		if not candidate.is_ripe() or candidate.claimed_by != null or _bush_avoid.has(candidate):
+			return false
+		var spot: Vector2 = candidate.pick_spot()
+		if Footprints.rect_blocked(get_tree(), Rect2(spot - Vector2(4, 2), Vector2(8, 4))):
+			return false
+		# (a bush on the beach whose picking spot is in the ocean cannot be reached: not even tried)
+		return not (WaterMap.active and WaterMap.is_ocean(WaterMap.tile_of(spot)))
+	if not SpatialIndex.full_scan:
+		# (outwards from him, ring by ring)
+		return SpatialIndex.world().least(["berry_bushes"], who.position, func(_n: Node, pos: Vector2) -> float: return who.position.distance_to(pos), 0.0, false, usable)
 	var best = null
 	var best_distance: float = INF
 	for candidate in get_tree().get_nodes_in_group("berry_bushes"):
-		if not candidate.is_ripe() or candidate.claimed_by != null or _bush_avoid.has(candidate):
-			continue
-		var spot: Vector2 = candidate.pick_spot()
-		if Footprints.rect_blocked(get_tree(), Rect2(spot - Vector2(4, 2), Vector2(8, 4))):
-			continue
-		# (a bush on the beach whose picking spot is in the ocean cannot be reached: not even tried)
-		if WaterMap.active and WaterMap.is_ocean(WaterMap.tile_of(spot)):
+		if not usable.call(candidate):
 			continue
 		var d: float = who.position.distance_to(candidate.global_position)
 		if d < best_distance:

@@ -50,7 +50,7 @@ func _process(delta: float) -> void:
 func _check_keys() -> void:
 	if unlocked.has("pit_saw_built"):
 		return
-	for pit in get_tree().get_nodes_in_group("pit_saws"):
+	for pit in SpatialIndex.counted(get_tree().get_nodes_in_group("pit_saws")):
 		if pit.is_built():
 			unlock("pit_saw_built")
 			return

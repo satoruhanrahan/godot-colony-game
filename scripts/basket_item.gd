@@ -13,6 +13,11 @@ func _ready() -> void:
 	add_to_group("baskets")
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	offset = BundleArt.offset_for(texture)
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func interact_point() -> Vector2:
 	return global_position + Vector2(0, -2)

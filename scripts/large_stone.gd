@@ -28,6 +28,11 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	texture = StoneArt.texture(&"large_stone")
 	StoneArt.place(self)
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func interact_point() -> Vector2:
 	return global_position + Vector2(0, -2)

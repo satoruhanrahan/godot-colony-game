@@ -78,7 +78,7 @@ static func ingot_stock(colonist) -> int:
 	var n: int = 0
 	for crate in tree.get_nodes_in_group("crates"):
 		n += int(crate.count_of(&"iron_ingot"))
-	for it in tree.get_nodes_in_group("ground_items"):
+	for it in SpatialIndex.items(tree, [&"iron_ingot"]):
 		if it.kind == &"iron_ingot" and not it.is_queued_for_deletion():
 			n += 1
 	return n

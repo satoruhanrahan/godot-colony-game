@@ -1,0 +1,126 @@
+{
+ "name": "lookups_a4",
+ "task": "lookups",
+ "area": 4,
+ "n": 0,
+ "mode": "headless",
+ "seconds": 16.7,
+ "ok": true,
+ "script_errors": 0,
+ "first_errors": [],
+ "timed_out": false,
+ "launcher": [
+  "exit 0 after 16 s; output in C:\\Users\\Sator\\AppData\\Local\\Temp\\colony_scale\\after\\out\\lookups_a4",
+  "processes: 1 started here, 0 of them still running",
+  "  your editor (left alone): 22768"
+ ],
+ "data": {
+  "area": 4,
+  "counts": {
+   "berry_bushes": 84,
+   "boulders": 34,
+   "build_blockers": 39,
+   "cells": 5776,
+   "clay_deposits": 22,
+   "grass_patches": 101,
+   "ground_items": 173,
+   "land_cells": 2984,
+   "land_square": 58,
+   "map": "76x76",
+   "nodes": 1883,
+   "objects": 5081,
+   "rocky_mounds": 1,
+   "trees": 91
+  },
+  "display": "headless",
+  "enter_tree_ms": 835.708,
+  "first_frames_ms": 526.236,
+  "instantiate_ms": 2.012,
+  "lookups": {
+   "calls": {
+    "20 free-ground searches": {
+     "new_ms": 3.537,
+     "old_ms": 23.259
+    },
+    "50 placement checks (rect_blocked)": {
+     "new_ms": 1.664,
+     "old_ms": 10.111
+    },
+    "bed": {
+     "new_ms": 0.015,
+     "old_ms": 0.002
+    },
+    "both water sounds, walking (per move)": {
+     "new_ms": 0.229,
+     "old_ms": 8.661
+    },
+    "crate items": {
+     "new_ms": 0.039,
+     "old_ms": 0.101
+    },
+    "draw 400 marks (per frame)": {
+     "new_ms": 0.857,
+     "old_ms": 3.037
+    },
+    "fresh water for a job": {
+     "new_ms": 0.584,
+     "old_ms": 0.375
+    },
+    "hover name (per frame)": {
+     "new_ms": 0.178,
+     "old_ms": 2.326
+    },
+    "job pick: builder, 100 blueprints": {
+     "new_ms": 1.19,
+     "old_ms": 5.899
+    },
+    "job pick: chop task, 300 trees": {
+     "new_ms": 1.728,
+     "old_ms": 2.88
+    },
+    "job pick: hauler, 800 things": {
+     "new_ms": 0.767,
+     "old_ms": 26.168
+    },
+    "job pick: lumberjack": {
+     "new_ms": 0.311,
+     "old_ms": 1.407
+    },
+    "loose logs": {
+     "new_ms": 0.002,
+     "old_ms": 0.042
+    },
+    "material source (branch)": {
+     "new_ms": 0.065,
+     "old_ms": 0.471
+    },
+    "nearest large stone": {
+     "new_ms": 0.016,
+     "old_ms": 0.005
+    },
+    "nearest ocean": {
+     "new_ms": 0.079,
+     "old_ms": 5.199
+    },
+    "nearest water": {
+     "new_ms": 0.064,
+     "old_ms": 2.563
+    },
+    "prompt candidates (per frame)": {
+     "new_ms": 0.421,
+     "old_ms": 1.899
+    },
+    "ripe bush": {
+     "new_ms": 0.48,
+     "old_ms": 17.309
+    }
+   },
+   "standing_still_600_frames": {
+    "mean_per_frame": 215.7,
+    "most_per_frame": 234
+   }
+  },
+  "n": 0,
+  "task": "lookups"
+ }
+}

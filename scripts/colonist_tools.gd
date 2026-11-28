@@ -70,7 +70,7 @@ func _boxes() -> Array:
 func _loose(kind: StringName, mode: StringName = &"best") -> Array:
 	var out: Array = []
 	var near: float = cfg().tool_fetch_radius_px
-	var nodes: Array = c.get_tree().get_nodes_in_group(LOOSE_GROUPS[kind]) if LOOSE_GROUPS.has(kind) else c.get_tree().get_nodes_in_group("ground_items").filter(func(n) -> bool: return n.kind == kind)
+	var nodes: Array = c.get_tree().get_nodes_in_group(LOOSE_GROUPS[kind]) if LOOSE_GROUPS.has(kind) else SpatialIndex.items(c.get_tree(), [kind])
 	# (a seed bag with seeds in it is better than an empty one)
 	if kind == &"seed_bag" and nodes.any(func(n) -> bool: return n.amount() > 0):
 		nodes = nodes.filter(func(n) -> bool: return n.amount() > 0)

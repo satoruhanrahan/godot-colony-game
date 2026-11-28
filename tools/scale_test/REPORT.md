@@ -440,3 +440,110 @@ These are **estimates** from the measurements above, not measurements of the pro
     python tools/scale_test/run_all.py --force      # all measurements (about 25 minutes, quiet)
     python tools/scale_test/summarize.py --into     # rewrite the tables in this file
     python tools/scale_test/check.py                # the five self-check lines
+
+## Stage 1: spatial index and no per-frame whole-map work (done 2026-11-28)
+
+Lookups only: what the game decides is meant to be the same as before. Measured with `python tools/scale_test/stage_run.py before|after`, then `stage_summary.py --into`: the same machine and settings, debug build, both on the same day, on frozen copies of the code before and after.
+
+<!-- STAGE1 TABLES START -->
+### Drawing and standing still (quiet mode, two runs each, means)
+
+|  | 1x before | 1x after | 4x before | 4x after | 16x before | 16x after |
+|---|---|---|---|---|---|---|
+| standing still: frame ms, mean | 7.40 | 2.17 | 20.1 | 2.44 | 57.2 | 3.63 |
+| standing still: frame ms, 95th percentile | 8.94 | 2.58 | 26.7 | 2.96 | 76.3 | 4.81 |
+| camera moving: frame ms, mean | 7.71 | 2.22 | 17.8 | 2.56 | 55.2 | 3.28 |
+| camera moving: frame ms, 95th percentile | 8.48 | 2.70 | 26.5 | 3.33 | 74.9 | 3.86 |
+| standing still, ms a frame: water sounds (`_ambient` + `_ocean_ambient`) | 2.94 | 0.025 | 9.17 | 0.028 | 27.7 | 0.028 |
+| standing still, ms a frame: water drawing (`_draw`) | 0.037 | none | 0.29 | none | 2.05 | none |
+| standing still, ms a frame: prompts (`interaction._process`) | 0.67 | 0.39 | 3.13 | 0.40 | 11.0 | 0.45 |
+| standing still, ms a frame: hover names | 0.33 | 0.13 | 0.81 | 0.13 | 1.69 | 0.14 |
+| standing still, ms a frame: tree bases (`tree_blocker._process`) | 0.018 | none | 0.13 | none | 0.69 | none |
+
+### 20 and 50 colonists on the 1x map (quiet mode, two runs each)
+
+| 1x map | 20 colonists before | 20 colonists after | 50 colonists before | 50 colonists after |
+|---|---|---|---|---|
+| frame ms, mean | 12.7 | 6.85 | 24.2 | 15.3 |
+| frame ms, median | 10.8 | 6.64 | 20.1 | 13.2 |
+| frame ms, 95th percentile | 16.6 | 8.26 | 41.4 | 24.8 |
+| frame ms, worst (each run) | 65.3, 57.0 | 41.7, 15.4 | 484, 294 | 50.5, 48.2 |
+| frames per second | 79.1 | 146 | 41.4 | 65.2 |
+
+### Each lookup, old and new (headless; the old one is the same build with the debug switch `SpatialIndex.full_scan`)
+
+| ms per call (median) | 1x old | 1x new | 4x old | 4x new | 16x old | 16x new |
+|---|---|---|---|---|---|---|
+| 20 free-ground searches | 1.93 | 2.06 | 23.3 | 3.54 | 84.2 | 2.24 |
+| 50 placement checks (rect_blocked) | 0.80 | 0.71 | 10.1 | 1.66 | 46.3 | 0.81 |
+| bed | 0.002 | 0.008 | 0.002 | 0.015 | 0.001 | 0.007 |
+| both water sounds, walking (per move) | 2.01 | 0.13 | 8.66 | 0.23 | 37.0 | 0.22 |
+| crate items | 0.014 | 0.018 | 0.10 | 0.039 | 0.25 | 0.018 |
+| draw 400 marks (per frame) | 2.39 | 0.79 | 3.04 | 0.86 | 1.88 | 0.41 |
+| fresh water for a job | 0.15 | 0.21 | 0.38 | 0.58 | 0.38 | 0.59 |
+| hover name (per frame) | 0.32 | 0.11 | 2.33 | 0.18 | 6.10 | 0.16 |
+| job pick: builder, 100 blueprints | 6.64 | 0.76 | 5.90 | 1.19 | 3.30 | 0.68 |
+| job pick: chop task, 300 trees | 3.87 | 1.08 | 2.88 | 1.73 | 2.57 | 1.05 |
+| job pick: hauler, 800 things | 18.8 | 2.67 | 26.2 | 0.77 | 16.7 | 0.20 |
+| job pick: lumberjack | 1.11 | 0.86 | 1.41 | 0.31 | 1.16 | 0.11 |
+| loose logs | 0.005 | 0.002 | 0.042 | 0.002 | 0.11 | 0.002 |
+| material source (branch) | 0.041 | 0.053 | 0.47 | 0.065 | 1.42 | 0.073 |
+| nearest large stone | 0.002 | 0.009 | 0.005 | 0.016 | 0.004 | 0.011 |
+| nearest ocean | 1.53 | 0.064 | 5.20 | 0.079 | 20.1 | 0.077 |
+| nearest water | 0.61 | 0.035 | 2.56 | 0.064 | 12.9 | 0.11 |
+| prompt candidates (per frame) | 0.24 | 0.29 | 1.90 | 0.42 | 5.74 | 0.24 |
+| ripe bush | 0.20 | 0.14 | 17.3 | 0.48 | 262 | 0.12 |
+| cells and objects looked at per frame, standing still (most / mean of 600 frames) | - | 229 / 212 | - | 234 / 216 | - | 241 / 224 |
+
+### The job board with many jobs (headless; before = the audit's runs, Part A)
+
+|  | 1x, 1000 jobs before | after | 16x, 1000 jobs before | after | 1x, 5000 jobs before | after |
+|---|---|---|---|---|---|---|
+| one pick: hauler role, ms | 13.8 | 2.21 | 22.2 | 1.54 | 135 | 17.1 |
+| one pick: builder role, ms | 13.2 | 2.18 | 13.6 | 2.16 | 105 | 13.2 |
+| one pick: build task, ms | 12.8 | 2.03 | 12.6 | 3.28 | 79.6 | 17.1 |
+| one pick: chop task, ms | 2.38 | 1.16 | 2.47 | 2.38 | 15.1 | 7.73 |
+| one pick: lumberjack role, ms | 0.57 | 1.11 | 0.56 | 0.12 | 3.30 | 4.14 |
+| frame ms, jobs standing (headless) | 15.3 | 7.36 | 56.5 | 7.84 | 75.0 | 35.6 |
+| frame ms, jobs marked (headless) | 26.1 | 8.59 | 67.6 | 7.90 | 253 | 48.9 |
+<!-- STAGE1 TABLES END -->
+
+Reading the tables:
+- The colonist "before" runs of this section are slower or faster than Part B's by the usual spread (Part B measured 36.9 ms a frame at 50 colonists, today's "before" about 24 ms). Compare before and after within this section only.
+- "Old" in the lookup table is the new build with the debug switch on. For two things that is faster than the code really was (the blueprint list and the mark outlines grew with the square of their number and no longer do); the job board table and the frame tables compare with the real old code.
+- A few very cheap lookups (bed, nearest large stone, branch source, fresh water, and prompt candidates on the small map) cost a few microseconds to a fraction of a millisecond more than before. A lumberjack pick with the jobs packed onto the small map got slower too (0.57 to 1.1 ms at 1,000 jobs, 3.3 to 4.1 ms at 5,000).
+- The job board and lookup runs are one run each; the drawing and colonist runs are two.
+
+### How it works
+- `scripts/spatial_index.gd` (`SpatialIndex`): buckets of 8 x 8 cells, one list per kind (node groups; ground items by type; delimbed trees by where their log lies; felled trees; water edge cells by sort of water). Things in rooms and the mine are listed apart. API: `add`, `remove`, `move`, `query_radius`, `query_rect`, `nearest` (with a filter and an optional claimant), and ring searches that hand out candidates in order of cost.
+- Kept current by `SpatialIndex.track(self)` in each thing's `_ready`, `moved(self)` on its transform notification, `refresh(self)` when its groups or type change, `log_moved(trunk)` for a dragged log. `check()` and `check_water()` compare it with a full scan; every self-check world, the bug-bash (every 5 s) and world 55 run them.
+- Same answers: lists come back in scene-tree order and ties go to the first, as before. Where two job candidates are exactly equally far, the old full sort decides. World 55 asks every converted lookup both ways on 1,000 random states.
+- `SpatialIndex.full_scan` is the debug switch back to the old scans. It, the `*_scan` / `*_candidates` / `_sorted_by_*` functions and `scripts/index_check.gd`'s comparisons can be deleted once nobody needs the comparison.
+
+### Converted
+| what | now looks at |
+|---|---|
+| brook and surf sound | edge cells of the buckets near the player's bucket, listed again only on a bucket or water change; nothing while he stands still |
+| water drawing | blocks of 8 x 8 cells, both shimmer frames drawn once; a frame change shows one set and hides the other, and blocks off the screen are not rendered |
+| nearest water / ocean / fresh water | rings of buckets outwards |
+| `rect_blocked`, `is_free`, free-ground search, placement and tilling checks | what stands near the rectangle; a search gathers its surroundings once |
+| prompts, clicks, hover names, colonist under the mouse | what is near the player's feet and the mouse (and the far-reaching things: piers) |
+| marks: box selection, icons, outlines | trees, boulders and pit saws near the box; icons and outlines only for marks on the screen (each other mark costs one look) |
+| progress overlays | only for what is on the screen |
+| hauler, builder, builder's quarry, lumberjack picks; marked-task picks | rings outwards, stopping at the first one taken; a list of marks is no longer sorted |
+| nearest storage, pit saw, sawmill, toolbox, plank / stone / material source, ripe bush, bed, tool | ring search |
+| loose logs, crate items, stray tools, cook / farm / smith / forge stock | the list of delimbed trees, or the lists of those item types |
+| assist copies (chop, pull), mine loose items, "any felled tree?" | near the player / the mine's room / the felled list |
+| trees, tree bases, grass, bushes, boulders, clay deposits | no per-frame work while nothing is happening to them |
+
+### Not converted, and why
+- **The walk planner** (stage 2, below) and build mode's "Would block the way" check (a flood fill of the whole map over every obstacle and key point, at most every 0.12 s while placing): both are path finding.
+- **Once per world** (island generation, shore pieces, ocean depth, dock and landing planning, scattering) and the water edge lists (one pass when the water changes: a pier or the gangplank).
+- **Small groups that grow with the settlement, not the map:** loops over buildings (free beds, hints, doors, room counts), pit saws, colonists, crates (ranked by their host's door, not their own place), storages and piles in the plank guard, the toolbox or campfire a sleeper lies down by.
+- **Lists that grow with work, not the map:** `Logistics.blueprints` is still built whole for a builder (without the quadratic step), a list of marks is still read once per pick and per frame, and the stock counts read every item of their types.
+- **Not covered by an index:** questions about where somebody is *going* (a colonist's target point), and things ranked by another thing's place (a crate by its door).
+- **Still grows with density:** with 5,000 jobs on the small map almost everything is "near", and the prompt candidates cost about as much as there are things round the player.
+- Live nodes themselves (drawing order, rendering, the remaining per-object processing of beds, crates, fires and buildings) are stage 5.
+
+### For stage 2: where the walk planner gathers obstacles
+`Footprints.base_rects(tree)` (`footprints.gd`) collects the collision rectangle of every solid thing and every tree on the map. It is called for every plan by `colonist.gd` `_path_to`, `main_character.gd` `_walk_to`, `eat_trip.gd`, `worker_rest.gd` `_begin_sleep`, for rooms by `building_interior.gd` `solid_rects`, and by build mode's blocking check. `Footprints.path_around` then tests every rectangle for every leg. Stage 2 can ask the index for what lies in a corridor round the leg (`Footprints.base_rects_near`), widening it when the path leaves it; the water router (`WaterMap.route`, one grid over the whole map) is the other map-sized part.

@@ -20,6 +20,11 @@ var timer: float = 0.0
 func _ready() -> void:
 	add_to_group("sawmills")
 	add_to_group("build_blockers")
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 # Where the player stands near to use it.
 func interact_point() -> Vector2:

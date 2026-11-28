@@ -8,7 +8,11 @@ const FALL_ANGLES: Array = [25.0, 50.0, 70.0, 90.0]
 const FALL_TIME: float = 0.45
 const CANOPY_FADE_TIME: float = 0.3
 
-var state: State = State.STANDING
+var state: State = State.STANDING:
+	set(value):
+		state = value
+		# (a delimbed tree is listed by its log: SpatialIndex "logs")
+		SpatialIndex.refresh(self)
 var fell_hits_remaining: int = FELL_HITS
 var delimb_hits_remaining: int = DELIMB_HITS
 var logs_ready: int = 0
@@ -19,14 +23,24 @@ var claimed_by = null
 # Who has claimed the ready log, and where a log that was dropped lies (a Trunk that left
 # the tree is a Sprite2D in the world; this points at it so the Hauler can still find it).
 var log_claimed_by = null
-var dropped_log: Node2D = null
+var dropped_log: Node2D = null:
+	set(value):
+		dropped_log = value
+		SpatialIndex.refresh(self)
 
-var falling: bool = false
+# (the tree only needs a frame while it is falling or its crown is fading)
+var falling: bool = false:
+	set(value):
+		falling = value
+		set_process(falling or fading)
 var fall_direction: float = 1.0
 var fall_elapsed: float = 0.0
 var fall_pose: int = 0
 
-var fading: bool = false
+var fading: bool = false:
+	set(value):
+		fading = value
+		set_process(falling or fading)
 var fade_elapsed: float = 0.0
 
 @onready var canopy: Sprite2D = $Canopy
@@ -38,6 +52,12 @@ func _ready() -> void:
 	if trunk_node != null:
 		trunk_node.set_meta(&"heavy_kind", &"log")
 		trunk_node.add_to_group("heavy_items")
+	SpatialIndex.track(self)
+	set_process(falling or fading)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _process(delta: float) -> void:
 	if falling:

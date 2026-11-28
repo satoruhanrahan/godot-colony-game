@@ -49,10 +49,11 @@ static func kind(node) -> String:
 	return ""
 
 # Everything that can be dismantled right now (whether or not it is blocked).
-static func all(tree: SceneTree) -> Array:
+# (with `points`, only those within `reach` of one of them and the far-reaching ones: what the prompts round the player and the mouse need)
+static func all(tree: SceneTree, points: Array = [], reach: float = 0.0) -> Array:
 	var out: Array = []
 	for group in ["buildings", "pit_saws", "storages", "sawmills", "beds", "crates", "grinding_stones", "campfires", "tables", "forges"]:
-		for node in tree.get_nodes_in_group(group):
+		for node in SpatialIndex.near(tree, group, points, reach):
 			if is_dismantlable(node):
 				out.append(node)
 	return out

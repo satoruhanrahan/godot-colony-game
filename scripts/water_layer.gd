@@ -62,6 +62,7 @@ func _ready() -> void:
 	_find_levels()
 	if WaterMap.has_deep:
 		_build_collision()
+	_make_blocks()
 	# the boardwalk's planks: a layer of their own, above the ground, below every character
 	if not WaterMap.pier_cells.is_empty():
 		add_child(BoardwalkLayer.new())
@@ -216,6 +217,9 @@ func _process(delta: float) -> void:
 	var phase: int = int(_t / maxf(0.1, shimmer_seconds)) % 2
 	if phase != _phase:
 		_phase = phase
+		# (both frames of the shimmer are drawn already: the other one is shown)
+		_show_phase()
+	if _drawn_version != WaterMap.version:
 		queue_redraw()
 	_ambient()
 	_ocean_ambient()
@@ -225,16 +229,63 @@ static func brook_gain(distance_px: float) -> float:
 	var reach: float = FoodConfig.cfg().brook_hearing_tiles * WaterMap.TILE
 	return pow(clampf(1.0 - distance_px / reach, 0.0, 1.0), 2.0)
 
+# --- What is heard: only the water near the player ----------------------------------------------------------------------------------------
+#
+# Each sound listens to the edge cells of its water within its hearing distance of the BUCKET the player is in (SpatialIndex): that list is made when he moves into another
+# bucket or the water changes, and the nearest cell in it is picked only when he has moved. Standing still, nothing is looked at. Farther than the hearing distance the loop
+# is silent, as before (where a silent loop is placed cannot be heard).
+
+# What each sound heard last: {"pos", "version", "bucket", "cells", "found"} by sort of water.
+var _heard: Dictionary = {}
+
+# The nearest cell of this sort of water within `reach` px of `pos`, or WaterMap.NO_CELL.
+func listen(sort: int, pos: Vector2, reach: float) -> Vector2i:
+	if SpatialIndex.full_scan:
+		var scanned: Vector2i = WaterMap.nearest_ocean_scan(pos) if sort == SpatialIndex.OCEAN else WaterMap.nearest_water_scan(pos, true)
+		return scanned if scanned != WaterMap.NO_CELL and WaterMap.distance_to_tile(pos, scanned) <= reach else WaterMap.NO_CELL
+	var h: Dictionary = _heard.get(sort, {})
+	if not h.is_empty() and h["pos"] == pos and h["version"] == WaterMap.version and h["reach"] == reach:
+		return h["found"]
+	var bucket: Vector2i = SpatialIndex.bucket_of(pos)
+	if h.is_empty() or h["bucket"] != bucket or h["version"] != WaterMap.version or h["reach"] != reach:
+		# (the farthest a cell within reach of anybody in this bucket can be)
+		h = {"bucket": bucket, "version": WaterMap.version, "reach": reach, "cells": SpatialIndex.water_edges_around(sort, bucket, reach)}
+		_heard[sort] = h
+	var best: Vector2i = WaterMap.NO_CELL
+	var best_d: float = INF
+	# the cells right round him (he may stand in the water, away from every edge), then the edges near the bucket
+	var here: Vector2i = WaterMap.tile_of(pos)
+	var map := Rect2i(WaterMap.origin, Vector2i(WaterMap.cols, WaterMap.rows))
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			var c := here + Vector2i(dx, dy)
+			SpatialIndex.cells_visited += 1
+			if WaterMap.active and map.has_point(c) and SpatialIndex.is_water_of(c, sort):
+				var d: float = WaterMap.distance_to_tile(pos, c)
+				if SpatialIndex._nearer(d, c, best_d, best):
+					best_d = d
+					best = c
+	for c in h["cells"]:
+		SpatialIndex.cells_visited += 1
+		var d2: float = WaterMap.distance_to_tile(pos, c)
+		if SpatialIndex._nearer(d2, c, best_d, best):
+			best_d = d2
+			best = c
+	h["pos"] = pos
+	h["found"] = best if best_d <= reach else WaterMap.NO_CELL
+	return h["found"]
+
 # The brook: placed at the water nearest the player, and its volume follows the distance to that water.
 func _ambient() -> void:
 	var player: Node2D = get_tree().get_first_node_in_group("player")
-	if player == null:
+	if player == null or not WaterMap.active or WaterMap.creek_tiles.is_empty():
 		return
-	var cell: Vector2i = WaterMap.nearest_water(player.global_position, true)
-	if cell.x < -9000:
-		return
-	var at: Vector2 = WaterMap.closest_point_in_tile(player.global_position, cell)
-	var gain: float = brook_gain(at.distance_to(player.global_position))
+	var cell: Vector2i = listen(SpatialIndex.SHALLOW_WATER, player.global_position, FoodConfig.cfg().brook_hearing_tiles * WaterMap.TILE)
+	var at: Vector2 = player.global_position
+	var gain: float = 0.0
+	if cell.x >= -9000:
+		at = WaterMap.closest_point_in_tile(player.global_position, cell)
+		gain = brook_gain(at.distance_to(player.global_position))
 	var db: float = ambient_volume_db + linear_to_db(gain) if gain > 0.0005 else -80.0
 	if _loop == 0:
 		_loop = AudioManager.play_loop("water_loop", at, 1.0, db)
@@ -255,13 +306,14 @@ static func ocean_gain(distance_px: float, hearing_cells: float = 10.0) -> float
 # The surf: a soft, slow loop at the ocean cell nearest to the player, heard only within ocean_hearing_cells of the coast.
 func _ocean_ambient() -> void:
 	var player: Node2D = get_tree().get_first_node_in_group("player")
-	if player == null:
+	if player == null or not WaterMap.active:
 		return
-	var cell: Vector2i = WaterMap.nearest_ocean(player.global_position)
-	if cell.x < -9000:
-		return
-	var at: Vector2 = WaterMap.closest_point_in_tile(player.global_position, cell)
-	var gain: float = ocean_gain(at.distance_to(player.global_position), ocean_hearing_cells)
+	var cell: Vector2i = listen(SpatialIndex.OCEAN, player.global_position, ocean_hearing_cells * WaterMap.TILE)
+	var at: Vector2 = player.global_position
+	var gain: float = 0.0
+	if cell.x >= -9000:
+		at = WaterMap.closest_point_in_tile(player.global_position, cell)
+		gain = ocean_gain(at.distance_to(player.global_position), ocean_hearing_cells)
 	last_ocean_gain = gain
 	var db: float = ocean_volume_db + linear_to_db(gain) if gain > 0.0005 else -80.0
 	if _ocean_loop == 0:
@@ -276,48 +328,94 @@ func _ocean_ambient() -> void:
 
 var last_ocean_gain: float = 0.0
 
+# --- Drawing: blocks of cells, drawn once --------------------------------------------------------------------------------------------------
+#
+# The water is drawn in blocks of 8 x 8 cells, each block twice (one picture per shimmer frame): a frame change shows one set and hides the other, so nothing is drawn again,
+# and the blocks off the screen are not rendered. queue_redraw() on this layer (the water changed) draws every block again.
+
+var _blocks_of: Array[Node2D] = []   # [the holder of frame 0, the holder of frame 1]
+var _drawn_version: int = -1
+
+class Block extends Node2D:
+	var layer: Node2D
+	var first: Vector2i
+	var phase: int
+
+	func _draw() -> void:
+		layer.draw_block(self, first, phase)
+
+func _make_blocks() -> void:
+	var size: int = SpatialIndex.BUCKET_CELLS
+	for p in 2:
+		var holder := Node2D.new()
+		holder.name = "WaterFrame%d" % p
+		add_child(holder)
+		_blocks_of.append(holder)
+		for y in range(0, WaterMap.rows, size):
+			for x in range(0, WaterMap.cols, size):
+				var block := Block.new()
+				block.layer = self
+				block.first = Vector2i(x, y) + WaterMap.origin
+				block.phase = p
+				holder.add_child(block)
+	_show_phase()
+
+# (asked to draw again: every block is)
 func _draw() -> void:
+	_drawn_version = WaterMap.version
+	for holder in _blocks_of:
+		for block in holder.get_children():
+			block.queue_redraw()
+
+func _show_phase() -> void:
+	for p in _blocks_of.size():
+		_blocks_of[p].visible = p == _phase
+
+# One block's cells at one shimmer frame, onto `on`.
+func draw_block(on: CanvasItem, first: Vector2i, phase: int) -> void:
 	var s: int = WaterMap.TILE
-	for y in WaterMap.rows:
-		for x in WaterMap.cols:
-			var cell := Vector2i(x, y) + WaterMap.origin
+	var end: Vector2i = first + Vector2i(SpatialIndex.BUCKET_CELLS, SpatialIndex.BUCKET_CELLS)
+	end = Vector2i(mini(end.x, WaterMap.origin.x + WaterMap.cols), mini(end.y, WaterMap.origin.y + WaterMap.rows))
+	for y in range(first.y, end.y):
+		for x in range(first.x, end.x):
+			var cell := Vector2i(x, y)
 			var kind: int = WaterMap.kind_at_tile(cell)
 			if kind == WaterMap.LAND:
 				continue
 			var tex: Texture2D = texture_for(cell)
 			var rect := Rect2(cell.x * s, cell.y * s, s, s)
 			if tex == null:
-				draw_rect(rect, Color(0.2, 0.4, 0.75) if kind == WaterMap.DEEP else Color(0.4, 0.7, 0.85))
+				on.draw_rect(rect, Color(0.2, 0.4, 0.75) if kind == WaterMap.DEEP else Color(0.4, 0.7, 0.85))
 				continue
 			var list: Array = _pieces.get(cell, []) if kind != WaterMap.DEEP else []
 			if list.is_empty() or list[0]["tex"] == &"water":
 				# The shimmer: the picture or its mirror, in a checkerboard that swaps every shimmer_seconds.
-				var mirrored: bool = (cell.x + cell.y + _phase) % 2 != 0
+				var mirrored: bool = posmod(cell.x + cell.y + phase, 2) != 0
 				if mirrored:
-					draw_set_transform(Vector2(cell.x * s + s, cell.y * s), 0.0, Vector2(-1, 1))
-					draw_texture_rect(tex, Rect2(0, 0, s, s), false)
-					draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+					on.draw_set_transform(Vector2(cell.x * s + s, cell.y * s), 0.0, Vector2(-1, 1))
+					on.draw_texture_rect(tex, Rect2(0, 0, s, s), false)
+					on.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 				else:
-					draw_texture_rect(tex, rect, false)
+					on.draw_texture_rect(tex, rect, false)
 			# A shallow tile on the shore gets its shore pieces.
 			for piece in list:
 				if piece["tex"] != &"water":
-					ShorePainter.draw_piece(self, rect.position, piece, _shore_textures)
+					ShorePainter.draw_piece(on, rect.position, piece, _shore_textures)
 			# (the boardwalk's planks are not drawn here: they are flat things on the ground decor layer, see BoardwalkLayer)
 	# With no shore pictures: a thin sandy line on the land side of every edge between land and water.
 	if _shore_textures[&"edge"] == null:
-		for y in WaterMap.rows:
-			for x in WaterMap.cols:
-				var cell2 := Vector2i(x, y) + WaterMap.origin
+		for y in range(first.y, end.y):
+			for x in range(first.x, end.x):
+				var cell2 := Vector2i(x, y)
 				if WaterMap.kind_at_tile(cell2) != WaterMap.LAND:
 					continue
 				var px: int = cell2.x * s
 				var py: int = cell2.y * s
 				if WaterMap.is_water(cell2 + Vector2i(-1, 0)):
-					draw_rect(Rect2(px, py, shore_width, s), shore_color)
+					on.draw_rect(Rect2(px, py, shore_width, s), shore_color)
 				if WaterMap.is_water(cell2 + Vector2i(1, 0)):
-					draw_rect(Rect2(px + s - shore_width, py, shore_width, s), shore_color)
+					on.draw_rect(Rect2(px + s - shore_width, py, shore_width, s), shore_color)
 				if WaterMap.is_water(cell2 + Vector2i(0, -1)):
-					draw_rect(Rect2(px, py, s, shore_width), shore_color)
+					on.draw_rect(Rect2(px, py, s, shore_width), shore_color)
 				if WaterMap.is_water(cell2 + Vector2i(0, 1)):
-					draw_rect(Rect2(px, py + s - shore_width, s, shore_width), shore_color)
+					on.draw_rect(Rect2(px, py + s - shore_width, s, shore_width), shore_color)

@@ -28,7 +28,11 @@ var claimed_by = null
 # The swings a colonist has made on the current charge (kept here, so a pickaxe that has to be mended or a job that is interrupted loses nothing).
 var colonist_swings: int = 0
 # {"who", "left", "strike_left", "speed", "grace"}; empty when nobody is quarrying.
-var job: Dictionary = {}
+# (it only needs a frame while somebody is at work on it)
+var job: Dictionary = {}:
+	set(value):
+		job = value
+		set_process(not job.is_empty())
 # Seconds still to quarry of a charge the player stopped half way (-1: none): the progress is kept, never lost silently.
 var kept_left: float = -1.0
 var charges_total: int = 3
@@ -41,6 +45,12 @@ func _ready() -> void:
 	charges_total = charges
 	sprite.texture = StoneArt.texture(&"boulder")
 	StoneArt.place(sprite)
+	SpatialIndex.track(self)
+	set_process(not job.is_empty())
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func interact_point() -> Vector2:
 	return global_position + Vector2(0, 5)

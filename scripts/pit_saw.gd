@@ -124,6 +124,11 @@ func _ready() -> void:
 		build_progress = PIT_BUILD_HITS
 	_update_stage()
 	_ready_done = true
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _process(delta: float) -> void:
 	if _pending_planks > 0:

@@ -489,7 +489,7 @@ func _spot_free(spot: Vector2) -> bool:
 		if is_instance_valid(c) and c.position.distance_to(spot) < 12.0:
 			return false
 	for group in ["plank_piles", "saw_blades", "hammers", "shovels", "axes", "bundle_piles", "baskets", "ground_items", "dough_boards"]:
-		for item in get_tree().get_nodes_in_group(group):
+		for item in SpatialIndex.around(get_tree(), group, Rect2(spot, Vector2.ZERO), 12.0):
 			if item.global_position.distance_to(spot) < 12.0:
 				return false
 	var player: Node2D = get_tree().get_first_node_in_group("player")

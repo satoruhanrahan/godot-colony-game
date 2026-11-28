@@ -214,14 +214,15 @@ func can_till(cell: Vector2i) -> String:
 		return refuse
 	if Footprints.rect_blocked(get_tree(), rect):
 		return refuse
+	# (only what stands by the cell: this is asked for every cell of the farm zones while they are drawn)
 	for group in ["berry_bushes", "grass_patches"]:
-		for node in get_tree().get_nodes_in_group(group):
+		for node in SpatialIndex.around(get_tree(), group, rect, 16.0):
 			if rect.intersects(Rect2(node.global_position + Vector2(-8, -14), Vector2(16, 16))):
 				return refuse
-	for bed in get_tree().get_nodes_in_group("beds"):
+	for bed in SpatialIndex.around(get_tree(), "beds", rect, 16.0):
 		if rect.intersects(Rect2(bed.global_position + Vector2(-14, -10), Vector2(28, 12))):
 			return refuse
-	for pit in get_tree().get_nodes_in_group("pit_saws"):
+	for pit in SpatialIndex.around(get_tree(), "pit_saws", rect, 18.0):
 		if rect.intersects(Rect2(pit.global_position + Vector2(-16, -14), Vector2(32, 18))):
 			return refuse
 	if PlankPiles.item_in_rect(get_tree(), rect.grow(3.0)):

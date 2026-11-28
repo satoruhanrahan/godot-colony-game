@@ -1336,7 +1336,7 @@ func _pick_job(player: Node2D, log: Dictionary) -> bool:
 		&"chop", &"delimb":
 			var best: Node2D = null
 			var best_d: float = INF
-			for t in get_tree().get_nodes_in_group("trees"):
+			for t in SpatialIndex.near(get_tree(), "trees", [near], col.assist_radius_px):
 				if t == log["target"] or t.claimed_by != null:
 					continue
 				if (kind == &"chop" and not t.is_standing()) or (kind == &"delimb" and not t.is_felled()):
@@ -1372,7 +1372,7 @@ func _pick_job(player: Node2D, log: Dictionary) -> bool:
 		&"pull":
 			var best_p: Node2D = null
 			var best_pd: float = INF
-			for patch in get_tree().get_nodes_in_group("grass_patches"):
+			for patch in SpatialIndex.near(get_tree(), "grass_patches", [near], col.assist_radius_px):
 				if patch == log["target"] or not patch.is_tall() or patch.claimed_by != null:
 					continue
 				if patch.global_position.distance_to(near) > col.assist_radius_px:

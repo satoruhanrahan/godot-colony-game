@@ -36,6 +36,11 @@ func _ready() -> void:
 	add_to_group("storages")
 	add_to_group("build_blockers")
 	_refresh_label()
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _process(_delta: float) -> void:
 	if count_label == null:

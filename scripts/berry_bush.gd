@@ -14,7 +14,11 @@ const PICKED: Texture2D = preload("res://sprites/berry_bush_picked.png")
 # One full clock-day and a half by default.
 @export var berry_regrow_clock_seconds: float = 900.0
 
-var berries: int = 0
+# (it only needs a frame while it is bare and growing back)
+var berries: int = 0:
+	set(value):
+		berries = value
+		set_process(berries <= 0)
 var claimed_by = null
 var regrow_left: float = 0.0
 
@@ -23,6 +27,12 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	berries = berries_per_bush
 	_apply_look()
+	SpatialIndex.track(self)
+	set_process(berries <= 0)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _apply_look() -> void:
 	texture = RIPE if berries > 0 else PICKED

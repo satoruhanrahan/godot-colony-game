@@ -44,16 +44,36 @@ static func nearest(nodes: Array, from: Vector2) -> Node2D:
 			best = n
 	return best
 
+# The nearest (as the crow flies) thing of an indexed kind that passes `accept`, or null: the same one nearest() finds in the filtered group.
+static func nearest_where(tree: SceneTree, kind: String, from: Vector2, accept: Callable) -> Node2D:
+	if SpatialIndex.full_scan:
+		return nearest(tree.get_nodes_in_group(kind).filter(accept), from)
+	return SpatialIndex.world().nearest(kind, from, INF, accept)
+
+# The nearest BY THE WALK (through the doors, as nearest_by_walk counts it) of the things of an indexed kind that pass `accept`: the ring search starts where the walk
+# leaves from (the door, when `from` is in a room). `kind` may be "item:<type>".
+static func nearest_walk(tree: SceneTree, kind: String, from: Vector2, accept: Callable) -> Node2D:
+	if SpatialIndex.full_scan:
+		var all: Array = tree.get_nodes_in_group("ground_items").filter(func(i) -> bool: return "item:%s" % i.kind == kind) if kind.begins_with("item:") else tree.get_nodes_in_group(kind)
+		return nearest_by_walk(tree, all.filter(accept), from)
+	return SpatialIndex.world().least([kind], walk_origin(tree, from), func(_n: Node, pos: Vector2) -> float: return travel_cost(tree, from, pos), walk_base(tree, from), false, accept)
+
+# Where a walk from `from` goes on from outdoors, and what it has cost by then (travel_cost of anything outdoors is at least that plus the straight way from there).
+static func walk_origin(tree: SceneTree, from: Vector2) -> Vector2:
+	var room: Node2D = room_of(tree, from)
+	return from if room == null else room.building.door_position()
+
+static func walk_base(tree: SceneTree, from: Vector2) -> float:
+	var room: Node2D = room_of(tree, from)
+	return 0.0 if room == null else 24.0 + from.distance_to(room.exit_point_world())
+
 # A destination for a log: {"node", "kind" ("pit" / "storage" / "sawmill"), "stop"} or {}. The pit saw first (it is where logs become
 # planks), then Storage, then the Sawmill; `prefer_storage` puts Storage first (the Hauler's way).
 static func log_destination(tree: SceneTree, from: Vector2, prefer_storage: bool = false) -> Dictionary:
 	var options: Array = []
-	var pits: Array = tree.get_nodes_in_group("pit_saws").filter(func(p) -> bool: return p.can_load())
-	var stores: Array = tree.get_nodes_in_group("storages").filter(func(s) -> bool: return s.has_log_room())
-	var mills: Array = tree.get_nodes_in_group("sawmills").filter(func(m) -> bool: return m.has_room())
-	var pit: Node2D = nearest(pits, from)
-	var store: Node2D = nearest(stores, from)
-	var mill: Node2D = nearest(mills, from)
+	var pit: Node2D = nearest_where(tree, "pit_saws", from, func(p) -> bool: return p.can_load())
+	var store: Node2D = nearest_where(tree, "storages", from, func(s) -> bool: return s.has_log_room())
+	var mill: Node2D = nearest_where(tree, "sawmills", from, func(m) -> bool: return m.has_room())
 	if prefer_storage:
 		options = [["storage", store], ["pit", pit], ["sawmill", mill]]
 	else:
@@ -79,7 +99,7 @@ static func accept_log(dest: Dictionary) -> bool:
 
 # Storage with room for a plank: {"node", "stop"} or {}.
 static func plank_destination(tree: SceneTree, from: Vector2) -> Dictionary:
-	var store: Node2D = nearest(tree.get_nodes_in_group("storages").filter(func(s) -> bool: return s.plank_room() > 0), from)
+	var store: Node2D = nearest_where(tree, "storages", from, func(s) -> bool: return s.plank_room() > 0)
 	if store == null:
 		return {}
 	return {"node": store, "stop": (store.global_position + STORAGE_STOP_OFFSET).round()}
@@ -130,22 +150,23 @@ static func crate_source(tree: SceneTree, kind: StringName, from: Vector2) -> Di
 
 # Trees whose log lies ready for anyone to take.
 static func loose_logs(tree: SceneTree) -> Array:
-	return tree.get_nodes_in_group("trees").filter(func(t) -> bool: return t.is_delimbed() and t.logs_ready > 0 and t.log_claimed_by == null and t.log_node() != null)
+	return SpatialIndex.delimbed_trees(tree).filter(func(t) -> bool: return t.is_delimbed() and t.logs_ready > 0 and t.log_claimed_by == null and t.log_node() != null)
 
 # Plank piles with a plank nobody has claimed.
 static func free_piles(tree: SceneTree) -> Array:
 	return tree.get_nodes_in_group("plank_piles").filter(func(p) -> bool: return p.available() > 0)
 
+# The types of loose item a crate takes.
+const CRATE_ITEMS: Array[StringName] = [&"wheat_sheaf", &"flour", &"flatbread", &"seed_bag", &"iron_ingot", &"iron_ore", &"clay", &"charcoal", &"bloom"]
+
 # Loose items some crate would take (a wheat sheaf, flour, flatbread, a seed bag): they lie on the ground (not on a table).
 static func crate_items(tree: SceneTree) -> Array:
 	var out: Array = []
-	for item in tree.get_nodes_in_group("ground_items"):
+	for item in SpatialIndex.items(tree, CRATE_ITEMS):
 		if item.is_queued_for_deletion() or not item.visible or item.get_parent() is Node2D and item.get_parent().is_in_group("tables"):
 			continue
 		# (what lies in the mine is out of the colonists' reach for now)
 		if MineInterior.at_point(item.global_position) != null:
-			continue
-		if not [&"wheat_sheaf", &"flour", &"flatbread", &"seed_bag", &"iron_ingot", &"iron_ore", &"clay", &"charcoal", &"bloom"].has(item.kind):
 			continue
 		out.append(item)
 	return out
@@ -183,9 +204,11 @@ const BUILDABLE_GROUPS: Array[String] = ["buildings", "pit_saws"]
 # Blueprints a Builder may work on, of every type: outdoors and in the rooms of buildings (a bed, a crate or a table planned inside a House or a Storage).
 static func blueprints(tree: SceneTree) -> Array:
 	var out: Array = []
+	var listed: Dictionary = {}
 	for group in BUILDABLE_GROUPS:
 		for b in tree.get_nodes_in_group(group):
-			if b.has_method("is_blueprint") and b.is_blueprint() and not b.is_queued_for_deletion() and not out.has(b):
+			if b.has_method("is_blueprint") and b.is_blueprint() and not b.is_queued_for_deletion() and not listed.has(b):
+				listed[b] = true
 				out.append(b)
 	return out
 
@@ -258,10 +281,9 @@ static func cover_rect(tree: SceneTree, bp: Node2D) -> Rect2:
 
 # Where a plank for a blueprint can come from: {"kind": "storage" / "sawmill" / "pile", "node"} or {}.
 static func plank_source(tree: SceneTree, from: Vector2) -> Dictionary:
-	var piles: Array = free_piles(tree)
-	var pile: Node2D = nearest_by_walk(tree, piles, from)
-	var store: Node2D = nearest_by_walk(tree, tree.get_nodes_in_group("storages").filter(func(s) -> bool: return s.planks_stored > 0), from)
-	var mill: Node2D = nearest_by_walk(tree, tree.get_nodes_in_group("sawmills").filter(func(m) -> bool: return m.planks_ready > 0), from)
+	var pile: Node2D = nearest_walk(tree, "plank_piles", from, func(p) -> bool: return p.available() > 0)
+	var store: Node2D = nearest_walk(tree, "storages", from, func(s) -> bool: return s.planks_stored > 0)
+	var mill: Node2D = nearest_walk(tree, "sawmills", from, func(m) -> bool: return m.planks_ready > 0)
 	var best: Dictionary = {}
 	var best_d: float = INF
 	for o in [["pile", pile], ["storage", store], ["sawmill", mill]]:
@@ -275,16 +297,11 @@ static func plank_source(tree: SceneTree, from: Vector2) -> Dictionary:
 # Where an item of a kind a blueprint needs (a flat stone, a branch) lies: the nearest loose one, or null.
 # The nearest loose large stone nobody has claimed (the ones standing in the Storage yard too).
 static func nearest_stone(tree: SceneTree, from: Vector2) -> Node2D:
-	return nearest_by_walk(tree, tree.get_nodes_in_group("large_stones").filter(func(s) -> bool: return not s.is_queued_for_deletion() and not s.is_claimed()), from)
+	return nearest_walk(tree, "large_stones", from, func(s) -> bool: return not s.is_queued_for_deletion() and not s.is_claimed())
 
 # Where the Hauler puts large stones: the yard beside the nearest Storage's door (Vector2.INF when there is no Storage).
 static func stone_yard_spot(tree: SceneTree, from: Vector2) -> Vector2:
-	var best: Node2D = null
-	var best_d: float = INF
-	for s in tree.get_nodes_in_group("storages"):
-		if from.distance_squared_to(s.global_position) < best_d:
-			best_d = from.distance_squared_to(s.global_position)
-			best = s
+	var best: Node2D = nearest_where(tree, "storages", from, func(_s) -> bool: return true)
 	if best == null:
 		return Vector2.INF
 	var want: Vector2 = best.global_position + Vector2(40, 10)
@@ -306,22 +323,14 @@ static func tool_kind_of(n: Node) -> StringName:
 
 # The toolbox (not being carried) nearest to `from` that would take this tool, or null.
 static func toolbox_for(tree: SceneTree, kind: StringName, from: Vector2) -> Node2D:
-	var best: Node2D = null
-	var best_d: float = INF
-	for box in tree.get_nodes_in_group("toolboxes"):
-		if box.is_carried() or not box.accepts_kind(kind) or not box.has_room(kind):
-			continue
-		var d: float = from.distance_squared_to(box.global_position)
-		if d < best_d:
-			best_d = d
-			best = box
-	return best
+	return nearest_where(tree, "toolboxes", from, func(box) -> bool: return not box.is_carried() and box.accepts_kind(kind) and box.has_room(kind))
 
 # Tools lying loose that nobody has reserved (for a job) and some toolbox has room for: what the Hauler returns when he has nothing else to carry.
 static func stray_tools(tree: SceneTree, from: Vector2) -> Array:
 	var out: Array = []
 	for group in ["hammers", "shovels", "axes", "ground_items"]:
-		for n in tree.get_nodes_in_group(group):
+		# (of the ground items only the tools matter)
+		for n in (SpatialIndex.items(tree, load("res://scripts/items.gd").TOOLS) if group == "ground_items" else tree.get_nodes_in_group(group)):
 			if n.is_queued_for_deletion() or not n.visible or (n.get_parent() != null and n.get_parent().is_in_group("tables")) or MineInterior.at_point(n.global_position) != null:
 				continue
 			var kind: StringName = tool_kind_of(n)
@@ -356,6 +365,5 @@ static func stone_destination(tree: SceneTree, from: Vector2, ai = null) -> Dict
 
 static func material_source(tree: SceneTree, kind: StringName, from: Vector2) -> Node2D:
 	# (a saw blade is an object of its own, not a ground item)
-	if kind == &"saw_blade":
-		return nearest_by_walk(tree, tree.get_nodes_in_group("saw_blades").filter(func(i) -> bool: return not i.is_queued_for_deletion() and (i.get_meta(&"claimed_by") if i.has_meta(&"claimed_by") else null) == null), from)
-	return nearest_by_walk(tree, tree.get_nodes_in_group("ground_items").filter(func(i) -> bool: return i.kind == kind and not i.is_queued_for_deletion() and (i.get_meta(&"claimed_by") if i.has_meta(&"claimed_by") else null) == null), from)
+	var unclaimed := func(i) -> bool: return not i.is_queued_for_deletion() and (i.get_meta(&"claimed_by") if i.has_meta(&"claimed_by") else null) == null
+	return nearest_walk(tree, "saw_blades" if kind == &"saw_blade" else "item:%s" % kind, from, unclaimed)

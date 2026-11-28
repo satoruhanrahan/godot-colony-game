@@ -64,6 +64,11 @@ func _ready() -> void:
 			_sprite.position.x = float(used.position.x) + float(used.size.x) * 0.5
 		add_child(_sprite)
 	queue_redraw()
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 # The placeholder (no picture): a grey mound with a lighter crest, drawn from the origin up inside the footprint.
 func _draw() -> void:

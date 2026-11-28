@@ -12,7 +12,11 @@ const STUBBLE: Texture2D = preload("res://sprites/grass_stubble.png")
 # One full clock-day by default.
 @export var regrow_clock_seconds: float = 600.0
 
-var tall: bool = true
+# (it only needs a frame while it grows back)
+var tall: bool = true:
+	set(value):
+		tall = value
+		set_process(not tall)
 # Pulls made so far on this patch.
 var pull_progress: int = 0
 # Who is pulling it (the player), so nobody else starts on it.
@@ -22,6 +26,12 @@ var regrow_left: float = 0.0
 func _ready() -> void:
 	add_to_group("grass_patches")
 	texture = TALL
+	SpatialIndex.track(self)
+	set_process(not tall)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func is_tall() -> bool:
 	return tall

@@ -44,6 +44,8 @@ static var cols: int = CREEK_COLS
 static var rows: int = CREEK_ROWS
 static var tiles: PackedByteArray = PackedByteArray()
 static var active: bool = false
+# Goes up whenever `tiles` changes (whoever writes into `tiles` calls changed()): the water edge lists of the SpatialIndex are made again.
+static var version: int = 0
 # How far every cell of the sea lies from the nearest land, in cells (row by row like `tiles`; 0 on land and fresh water): made once with the island. Only the PICTURE uses it
 # (water_layer.gd darkens the ocean with it): what is water, and for whom, is `tiles` alone.
 static var sea_distance: PackedInt32Array = PackedInt32Array()
@@ -119,6 +121,7 @@ static func generate(_cabin: Vector2 = Vector2(160, 73), seed_for_island: int = 
 	active = true
 	_astar = null
 	_build_astar()
+	changed()
 
 # Where the settlement landed (px): the chosen site's landing point, or `fallback` (the scene's LandingPoint) when the start is the old fixed one.
 static func landing_point(fallback: Vector2 = Vector2.ZERO) -> Vector2:
@@ -152,6 +155,10 @@ static func clear() -> void:
 	island = {}
 	pier_cells.clear()
 	dock_plan = {}
+	changed()
+
+static func changed() -> void:
+	version += 1
 
 static func _sub_cols() -> int:
 	return cols * TILE / SUB
@@ -229,6 +236,40 @@ static func water_type(cell: Vector2i) -> int:
 # none. Every user of water (the player's bucket, the Farmer, the Cook, the dough) asks this, never nearest_water. A WELL, when there is one, plugs in HERE: it is one more source of
 # fresh water, so this function would also consider the wells' cells (and a well would answer for the colonists in the same way).
 static func find_fresh_water_near(pos: Vector2, max_distance_px: float = INF) -> Vector2i:
+	var none := Vector2i(-9999, -9999)
+	if not active:
+		return none
+	if SpatialIndex.full_scan:
+		return find_fresh_water_scan(pos, max_distance_px)
+	# Look in a square that grows until the nearest cell in it is certain. One cell, alone at the least distance and reachable, is the answer the whole list would give;
+	# anything else (cells equally near, the nearest cut off) is settled the old way, with the whole list.
+	var radius: float = minf(max_distance_px, SpatialIndex.BUCKET)
+	while true:
+		var best: Vector2i = none
+		var best_d: float = INF
+		var alike: int = 0
+		for c in SpatialIndex.fresh_cells_within(pos, radius):
+			if kind_at_tile(c) != FRESH:
+				continue
+			var d: float = distance_to_tile(pos, c)
+			if d < best_d:
+				best_d = d
+				best = c
+				alike = 1
+			elif d == best_d:
+				alike += 1
+		if best != none:
+			if alike == 1 and _reachable(pos, tile_rect(best).get_center()):
+				return best
+			return find_fresh_water_scan(pos, max_distance_px)
+		# (nothing within the radius: done when that was as far as asked, or the whole map)
+		if radius >= max_distance_px or radius > (absf(pos.x) + absf(pos.y) + float(cols + rows) * TILE):
+			return none
+		radius = minf(max_distance_px, radius * 2.0)
+	return none
+
+# (the old way, every fresh cell sorted by distance: the settling of ties, and what the check compares with)
+static func find_fresh_water_scan(pos: Vector2, max_distance_px: float = INF) -> Vector2i:
 	var none := Vector2i(-9999, -9999)
 	if not active:
 		return none
@@ -312,6 +353,7 @@ static func set_gangplank(on: bool) -> void:
 			tiles[i] = _gang_saved[c]
 			_gang_saved.erase(c)
 	_build_astar()
+	changed()
 
 # The cells of a pier the PLAYER built (pier.gd): they become PIER (walkable, not buildable) and what they were (the sea) is kept to give back when the pier is taken down. Unlike set_pier (the
 # old generated boardwalk of the fixed start) it adds to what is there and can be undone.
@@ -330,6 +372,7 @@ static func add_pier_cells(cells: Array[Vector2i]) -> void:
 		if not pier_cells.has(c):
 			pier_cells.append(c)
 	_build_astar()
+	changed()
 
 static func remove_pier_cells(cells: Array[Vector2i]) -> void:
 	for c in cells:
@@ -340,6 +383,7 @@ static func remove_pier_cells(cells: Array[Vector2i]) -> void:
 		pier_saved.erase(c)
 		pier_cells.erase(c)
 	_build_astar()
+	changed()
 
 # The jetty: these cells become PIER (walkable); the routing is rebuilt.
 static func set_pier(cells: Array[Vector2i]) -> void:
@@ -350,9 +394,17 @@ static func set_pier(cells: Array[Vector2i]) -> void:
 		if x >= 0 and y >= 0 and x < cols and y < rows:
 			tiles[y * cols + x] = PIER
 	_build_astar()
+	changed()
 
-# The nearest ocean cell to a point (by the distance to the cell's rectangle); Vector2i(-9999, -9999) when there is none.
-static func nearest_ocean(pos: Vector2) -> Vector2i:
+# The nearest ocean cell to a point (by the distance to the cell's rectangle); Vector2i(-9999, -9999) when there is none (or none within `max_px`).
+static func nearest_ocean(pos: Vector2, max_px: float = INF) -> Vector2i:
+	if SpatialIndex.full_scan:
+		var scanned: Vector2i = nearest_ocean_scan(pos)
+		return scanned if scanned == NO_CELL or distance_to_tile(pos, scanned) <= max_px else NO_CELL
+	return SpatialIndex.nearest_water_cell(SpatialIndex.OCEAN, pos, max_px)
+
+# (the old way, every cell of the map: kept to compare with, see SpatialIndex.full_scan)
+static func nearest_ocean_scan(pos: Vector2) -> Vector2i:
 	var best: Vector2i = Vector2i(-9999, -9999)
 	var best_d: float = INF
 	if not active:
@@ -373,7 +425,14 @@ static func shallow_at(pos: Vector2) -> bool:
 
 # The nearest water tile to a point (by the distance to the tile's rectangle), as a tile cell; Vector2i(-9999, -9999)
 # when there is none. `only_shallow` restricts it to the walkable water.
-static func nearest_water(pos: Vector2, only_shallow: bool = false) -> Vector2i:
+static func nearest_water(pos: Vector2, only_shallow: bool = false, max_px: float = INF) -> Vector2i:
+	if SpatialIndex.full_scan:
+		var scanned: Vector2i = nearest_water_scan(pos, only_shallow)
+		return scanned if scanned == NO_CELL or distance_to_tile(pos, scanned) <= max_px else NO_CELL
+	return SpatialIndex.nearest_water_cell(SpatialIndex.SHALLOW_WATER if only_shallow else SpatialIndex.ANY_WATER, pos, max_px)
+
+# (the old way, every cell of the map: kept to compare with)
+static func nearest_water_scan(pos: Vector2, only_shallow: bool = false) -> Vector2i:
 	var best: Vector2i = Vector2i(-9999, -9999)
 	var best_d: float = INF
 	if not active:

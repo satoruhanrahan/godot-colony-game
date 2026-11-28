@@ -50,7 +50,7 @@ func _check_hands() -> void:
 		var n: int = h.count()
 		if n > 1:
 			_say("player", "the player holds %d things: slot '%s', dragging a log %s, carrying a toolbox %s" % [n, h.kind, h.is_dragging(), h.is_carrying_together()])
-	for col in tree.get_nodes_in_group("colonists"):
+	for col in SpatialIndex.counted(tree.get_nodes_in_group("colonists")):
 		var ai = col.get("order_ai")
 		if ai == null or not ("hands" in ai) or ai.hands == null:
 			continue
@@ -59,7 +59,7 @@ func _check_hands() -> void:
 		if n2 > 1 or helping:
 			_say("colonist_" + col.display_name, "%s holds %d things: slot '%s' (%s), dragging a log %s%s" % [col.display_name, n2 + (1 if helping else 0), ai.hands.kind, "tool" if ai.hands.as_tool else "item", ai.hands.is_dragging(), ", and is carrying the toolbox" if helping else ""])
 	# NPC workers: a plank in the hands and a dragged log at once
-	for w in tree.get_nodes_in_group("bodies"):
+	for w in SpatialIndex.counted(tree.get_nodes_in_group("bodies")):
 		if w != player and not w.is_in_group("colonists") and w.get("carrying_planks") != null and w.get("dragger") != null and int(w.carrying_planks) > 0 and w.dragger.is_dragging():
 			_say("worker_" + str(w.get_instance_id()), "%s carries planks and drags a log" % w.name)
 
@@ -82,7 +82,7 @@ func _count_tools() -> Dictionary:
 		if ai != null and ai.tools != null and COUNTED.has(ai.tools.held):
 			held[ai.tools.held].append(col.display_name)
 	for k in COUNTED:
-		var nodes: Array = tree.get_nodes_in_group(LOOSE_GROUPS[k]) if LOOSE_GROUPS.has(k) else tree.get_nodes_in_group("ground_items").filter(func(n) -> bool: return n.kind == k)
+		var nodes: Array = tree.get_nodes_in_group(LOOSE_GROUPS[k]) if LOOSE_GROUPS.has(k) else SpatialIndex.items(tree, [k])
 		for n in nodes:
 			if not n.is_queued_for_deletion() and not (n.get_parent() != null and n.get_parent().is_in_group("tables")):
 				loose[k] += 1

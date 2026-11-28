@@ -1,0 +1,513 @@
+{
+ "name": "render_a16",
+ "task": "render",
+ "area": 16,
+ "n": 0,
+ "mode": "quiet",
+ "seconds": 54.9,
+ "ok": true,
+ "script_errors": 0,
+ "first_errors": [],
+ "timed_out": false,
+ "launcher": [
+  "exit 0 after 54 s; output in C:\\Users\\Sator\\AppData\\Local\\Temp\\colony_scale\\before\\out\\render_a16",
+  "processes: 1 started here, 0 of them still running",
+  "  your editor (left alone): 22768"
+ ],
+ "data": {
+  "area": 16,
+  "counts": {
+   "berry_bushes": 449,
+   "boulders": 156,
+   "build_blockers": 161,
+   "cells": 23104,
+   "clay_deposits": 22,
+   "grass_patches": 539,
+   "ground_items": 903,
+   "land_cells": 17028,
+   "land_square": 134,
+   "map": "152x152",
+   "nodes": 5862,
+   "objects": 9284,
+   "rocky_mounds": 1,
+   "trees": 485
+  },
+  "display": "Windows",
+  "enter_tree_ms": 1770.56,
+  "first_frames_ms": 5249.004,
+  "instantiate_ms": 6.391,
+  "n": 0,
+  "render": {
+   "moving": {
+    "draw_calls": 2845.47,
+    "fps": 17.3,
+    "frame_ms": {
+     "max": 94.85,
+     "mean": 57.8,
+     "p50": 55.2,
+     "p95": 77.35
+    },
+    "frames": 173,
+    "physics_ms": 0.35,
+    "process_ms": 82.19,
+    "render_cpu_ms": 6.92,
+    "render_gpu_ms": 0.97,
+    "timed": {
+     "berry_bush._process": [
+      0.099,
+      449.0
+     ],
+     "boulder._process": [
+      0.0504,
+      156.0
+     ],
+     "clock_hud._process": [
+      0.0505,
+      1.0
+     ],
+     "colonist._path_to": [
+      0.0447,
+      0.03
+     ],
+     "colonist._process": [
+      0.2679,
+      1.0
+     ],
+     "colonist_picker._process": [
+      0.109,
+      1.0
+     ],
+     "colony._process": [
+      0.0464,
+      1.0
+     ],
+     "designation_mode._process": [
+      0.0362,
+      1.0
+     ],
+     "game_start._process": [
+      0.05,
+      1.0
+     ],
+     "grass_patch._process": [
+      0.1189,
+      539.0
+     ],
+     "held_item_guard._process": [
+      0.7552,
+      1.0
+     ],
+     "held_slot._process": [
+      0.0616,
+      1.0
+     ],
+     "hover_names._process": [
+      1.7053,
+      1.0
+     ],
+     "interaction._candidates": [
+      9.016,
+      1.0
+     ],
+     "interaction._process": [
+      11.3508,
+      1.0
+     ],
+     "main_character._physics_process": [
+      0.2483,
+      3.47
+     ],
+     "ship_hud._process": [
+      0.0479,
+      1.0
+     ],
+     "tree._process": [
+      0.2808,
+      485.0
+     ],
+     "tree_blocker._process": [
+      0.7048,
+      485.0
+     ],
+     "water_layer._ambient": [
+      9.9625,
+      1.0
+     ],
+     "water_layer._draw": [
+      1.8723,
+      0.08
+     ],
+     "water_layer._ocean_ambient": [
+      17.7773,
+      1.0
+     ],
+     "water_layer._process": [
+      27.758,
+      1.0
+     ],
+     "work_overlay._draw": [
+      0.068,
+      2.0
+     ],
+     "work_overlay._process": [
+      0.0379,
+      2.0
+     ]
+    }
+   },
+   "still": {
+    "draw_calls": 2834.0,
+    "fps": 16.6,
+    "frame_ms": {
+     "max": 101.68,
+     "mean": 60.33,
+     "p50": 56.26,
+     "p95": 79.51
+    },
+    "frames": 166,
+    "physics_ms": 0.37,
+    "process_ms": 84.76,
+    "render_cpu_ms": 6.97,
+    "render_gpu_ms": 0.99,
+    "timed": {
+     "berry_bush._process": [
+      0.1121,
+      449.0
+     ],
+     "boulder._process": [
+      0.0513,
+      156.0
+     ],
+     "clock_hud._process": [
+      0.051,
+      1.0
+     ],
+     "colonist._can_stand_at": [
+      0.0434,
+      0.05
+     ],
+     "colonist._path_to": [
+      0.0957,
+      0.05
+     ],
+     "colonist._process": [
+      0.3768,
+      1.0
+     ],
+     "colonist_picker._process": [
+      0.1166,
+      1.0
+     ],
+     "colony._process": [
+      0.0477,
+      1.0
+     ],
+     "footprints.base_rects": [
+      0.0539,
+      0.05
+     ],
+     "game_start._process": [
+      0.0525,
+      1.0
+     ],
+     "grass_patch._process": [
+      0.131,
+      539.0
+     ],
+     "held_item_guard._process": [
+      0.8159,
+      1.0
+     ],
+     "held_slot._process": [
+      0.0664,
+      1.0
+     ],
+     "hover_names._process": [
+      1.7994,
+      1.0
+     ],
+     "interaction._candidates": [
+      9.1867,
+      1.0
+     ],
+     "interaction._process": [
+      11.6501,
+      1.0
+     ],
+     "main_character._physics_process": [
+      0.2617,
+      3.62
+     ],
+     "ship_hud._process": [
+      0.0504,
+      1.0
+     ],
+     "tree._process": [
+      0.2828,
+      485.0
+     ],
+     "tree_blocker._process": [
+      0.7156,
+      485.0
+     ],
+     "water_layer._ambient": [
+      10.556,
+      1.0
+     ],
+     "water_layer._draw": [
+      2.1702,
+      0.09
+     ],
+     "water_layer._ocean_ambient": [
+      18.7454,
+      1.0
+     ],
+     "water_layer._process": [
+      29.3207,
+      1.0
+     ],
+     "work_overlay._draw": [
+      0.0679,
+      2.0
+     ]
+    }
+   },
+   "still, water layer hidden": {
+    "draw_calls": 46.0,
+    "fps": 53.9,
+    "frame_ms": {
+     "max": 52.41,
+     "mean": 18.57,
+     "p50": 17.32,
+     "p95": 23.7
+    },
+    "frames": 324,
+    "physics_ms": 0.23,
+    "process_ms": 43.16,
+    "render_cpu_ms": 1.32,
+    "render_gpu_ms": 0.15,
+    "timed": {
+     "berry_bush._process": [
+      0.0915,
+      449.0
+     ],
+     "boulder._process": [
+      0.0422,
+      156.0
+     ],
+     "character_bars._process": [
+      0.0239,
+      1.0
+     ],
+     "clock_hud._process": [
+      0.044,
+      1.0
+     ],
+     "colonist._process": [
+      0.1304,
+      1.0
+     ],
+     "colonist._schedule_tick": [
+      0.0158,
+      1.0
+     ],
+     "colonist_picker._process": [
+      0.0878,
+      1.0
+     ],
+     "colony._process": [
+      0.0345,
+      1.0
+     ],
+     "designation_mode._process": [
+      0.0307,
+      1.0
+     ],
+     "game_start._process": [
+      0.0339,
+      1.0
+     ],
+     "grass_patch._process": [
+      0.108,
+      539.0
+     ],
+     "held_item_guard._process": [
+      0.6254,
+      1.0
+     ],
+     "held_slot._process": [
+      0.0399,
+      1.0
+     ],
+     "hover_names._process": [
+      1.457,
+      1.0
+     ],
+     "interaction._candidates": [
+      6.8378,
+      1.0
+     ],
+     "interaction._process": [
+      8.5908,
+      1.0
+     ],
+     "main_character._physics_process": [
+      0.103,
+      1.11
+     ],
+     "opening_hints._process": [
+      0.023,
+      1.0
+     ],
+     "ship_hud._process": [
+      0.041,
+      1.0
+     ],
+     "ship_manager._process": [
+      0.03,
+      1.0
+     ],
+     "tree._process": [
+      0.1907,
+      485.0
+     ],
+     "tree_blocker._process": [
+      0.549,
+      485.0
+     ],
+     "ui._process": [
+      0.0178,
+      1.0
+     ],
+     "work_overlay._draw": [
+      0.0499,
+      2.0
+     ],
+     "work_overlay._process": [
+      0.0268,
+      2.0
+     ]
+    }
+   },
+   "still, water layer not updating": {
+    "draw_calls": 2835.0,
+    "fps": 37.5,
+    "frame_ms": {
+     "max": 53.67,
+     "mean": 26.65,
+     "p50": 25.48,
+     "p95": 33.51
+    },
+    "frames": 226,
+    "physics_ms": 0.28,
+    "process_ms": 43.61,
+    "render_cpu_ms": 6.84,
+    "render_gpu_ms": 0.86,
+    "timed": {
+     "berry_bush._process": [
+      0.0981,
+      449.0
+     ],
+     "boulder._process": [
+      0.0461,
+      156.0
+     ],
+     "character_bars._process": [
+      0.0324,
+      1.0
+     ],
+     "clock_hud._process": [
+      0.0466,
+      1.0
+     ],
+     "colonist._process": [
+      0.1407,
+      1.0
+     ],
+     "colonist_picker._process": [
+      0.0954,
+      1.0
+     ],
+     "colony._process": [
+      0.0411,
+      1.0
+     ],
+     "designation_mode._process": [
+      0.034,
+      1.0
+     ],
+     "game_start._process": [
+      0.046,
+      1.0
+     ],
+     "grass_patch._process": [
+      0.1154,
+      539.0
+     ],
+     "held_item_guard._process": [
+      0.6859,
+      1.0
+     ],
+     "held_slot._process": [
+      0.0551,
+      1.0
+     ],
+     "hover_names._process": [
+      1.5755,
+      1.0
+     ],
+     "interaction._candidates": [
+      8.6232,
+      1.0
+     ],
+     "interaction._process": [
+      10.4646,
+      1.0
+     ],
+     "main_character._physics_process": [
+      0.1529,
+      1.6
+     ],
+     "opening_hints._process": [
+      0.0243,
+      1.0
+     ],
+     "rest_meter._process": [
+      0.0168,
+      2.0
+     ],
+     "ship_hud._process": [
+      0.0441,
+      1.0
+     ],
+     "ship_manager._process": [
+      0.0317,
+      1.0
+     ],
+     "tree._process": [
+      0.2684,
+      485.0
+     ],
+     "tree_blocker._process": [
+      0.6709,
+      485.0
+     ],
+     "ui._process": [
+      0.0183,
+      1.0
+     ],
+     "work_overlay._draw": [
+      0.0506,
+      2.0
+     ],
+     "work_overlay._process": [
+      0.0292,
+      2.0
+     ]
+    }
+   },
+   "video_mb": 30.4
+  },
+  "task": "render"
+ }
+}

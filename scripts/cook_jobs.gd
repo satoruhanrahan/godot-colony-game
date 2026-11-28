@@ -86,7 +86,7 @@ static func tally(tree: SceneTree) -> Dictionary:
 		t["bread"] += crate.count_of(&"flatbread")
 		t["wheat"] += crate.count_of(&"wheat_sheaf")
 		t["flour"] += crate.count_of(&"flour")
-	for it in tree.get_nodes_in_group("ground_items"):
+	for it in SpatialIndex.items(tree, [&"flatbread", &"wheat_sheaf", &"flour"]):
 		if it.is_queued_for_deletion() or not it.visible:
 			continue
 		if _on_table(it):
@@ -251,14 +251,14 @@ static func _make_fire_ready(colonist, fire: Node2D, tree: SceneTree) -> RefCoun
 	var ai = colonist.order_ai
 	var cfg: Resource = FoodConfig.cfg()
 	if not fire.stone:
-		if tree.get_nodes_in_group("ground_items").filter(func(i) -> bool: return i.kind == &"flat_stone" and not i.is_queued_for_deletion() and not _on_table(i)).is_empty():
+		if SpatialIndex.items(tree, [&"flat_stone"]).filter(func(i) -> bool: return i.kind == &"flat_stone" and not i.is_queued_for_deletion() and not _on_table(i)).is_empty():
 			_say(ai, "cook_no_flat_stone", "No flat stone")
 			return null
 		return _try(colonist, &"stone", null, null, fire)
 	var heat_left: float = 0.0 if (fire.lit and fire.stone_heat >= cfg.stone_heat_clock_seconds) else cfg.stone_heat_clock_seconds - (fire.stone_heat if fire.lit else 0.0)
 	var needed: float = cfg.cook_clock_seconds + heat_left + FUEL_MARGIN
 	if fire.burn_left < needed and fire.burn_left < cfg.fire_max_fuel_clock_seconds - cfg.fuel_branch:
-		if tree.get_nodes_in_group("ground_items").filter(func(i) -> bool: return i.kind == &"branch" and not i.is_queued_for_deletion() and not _on_table(i)).is_empty():
+		if SpatialIndex.items(tree, [&"branch"]).filter(func(i) -> bool: return i.kind == &"branch" and not i.is_queued_for_deletion() and not _on_table(i)).is_empty():
 			if fire.burn_left <= 0.0:
 				_say(ai, "cook_no_branches", "No branches")
 				return null
@@ -271,7 +271,7 @@ static func _make_fire_ready(colonist, fire: Node2D, tree: SceneTree) -> RefCoun
 # Bread lying about: into a crate (HaulItemJob), else onto a table (a CookJob).
 static func _loose_bread(colonist, tree: SceneTree, tables: Array) -> RefCounted:
 	var ai = colonist.order_ai
-	var items: Array = tree.get_nodes_in_group("ground_items").filter(func(i) -> bool: return i.kind == &"flatbread" and not i.is_queued_for_deletion() and i.visible and not _on_table(i) and not ai.is_skipped(i) and (i.get_meta(&"claimed_by") if i.has_meta(&"claimed_by") else null) == null)
+	var items: Array = SpatialIndex.items(tree, [&"flatbread"]).filter(func(i) -> bool: return i.kind == &"flatbread" and not i.is_queued_for_deletion() and i.visible and not _on_table(i) and not ai.is_skipped(i) and (i.get_meta(&"claimed_by") if i.has_meta(&"claimed_by") else null) == null)
 	if items.is_empty():
 		return null
 	var item = nearest(items, colonist.position)
@@ -538,7 +538,7 @@ class CookJob extends WorkJobs.WorkJob:
 	func _find_source() -> bool:
 		var tree: SceneTree = c.get_tree()
 		var cands: Array = []
-		for it in tree.get_nodes_in_group("ground_items"):
+		for it in SpatialIndex.items(tree, [_item]):
 			if it.kind == _item and not it.is_queued_for_deletion() and it.visible and not _lib()._on_table(it) and (it.get_meta(&"claimed_by") if it.has_meta(&"claimed_by") else null) == null:
 				cands.append({"type": "ground", "node": it})
 		for crate in tree.get_nodes_in_group("crates"):

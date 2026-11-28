@@ -25,6 +25,11 @@ const ITEM_GROUPS: Array[String] = ["ground_items", "dough_boards", "baskets", "
 func _ready() -> void:
 	add_to_group("tables")
 	add_to_group("build_blockers")
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 # What lies on the surface now.
 func items() -> Array:

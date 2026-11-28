@@ -1,7 +1,7 @@
 extends Node
 
 # One measurement in one process, in the COPY of the project that make_copy.py builds (bigger map, timing wrappers). Environment:
-#   SCALE_TASK  gen | passes | path | save | jobs | render | colonists
+#   SCALE_TASK  gen | passes | path | save | jobs | lookups | render | colonists
 #   SCALE_AREA  the area factor (only recorded; the copy already has the size)
 #   SCALE_N     jobs: the number of open jobs; colonists: the number of colonists
 #   SCALE_OUT   a folder for files the task writes (the save file)
@@ -47,6 +47,9 @@ func _ready() -> void:
 		"jobs":
 			await _make_world(false)
 			await _jobs()
+		"lookups":
+			await _make_world(false)
+			await _lookups()
 		"render":
 			await _make_world(true)
 			await _render()
@@ -563,7 +566,7 @@ func _colonists() -> void:
 	var player: Node2D = world.get_node("MainCharacter")
 	var home: Vector2 = player.position
 	var Items = load("res://scripts/items.gd")
-	# work for everybody, round the settlement: stores, trees, blueprints, a farm zone, a campfire and a quern, a forge, a pit saw, dig marks in the mine
+	# work for everybody, round the settlement: stores, trees, blueprints, a farm zone, a campfire and a mill_stone, a forge, a pit saw, dig marks in the mine
 	for i in 1 + k / 25:
 		var s: Node2D = _storage(_near_spots(home, 1, 150.0 + i * 20.0)[0])
 		s.add_planks(500)
@@ -586,9 +589,9 @@ func _colonists() -> void:
 		var fire: Node2D = load("res://scenes/Campfire.tscn").instantiate()
 		fire.position = at
 		world.add_child(fire)
-		var quern: Node2D = load("res://scenes/GrindingStone.tscn").instantiate()
-		quern.position = at + Vector2(30, 10)
-		world.add_child(quern)
+		var mill_stone: Node2D = load("res://scenes/GrindingStone.tscn").instantiate()
+		mill_stone.position = at + Vector2(30, 10)
+		world.add_child(mill_stone)
 	var plots: Node = load("res://scripts/plot_manager.gd").get_for(tree)
 	var marked: int = 0
 	for at in _near_spots(home, k * 6, 260.0):
@@ -649,3 +652,119 @@ func _colonists() -> void:
 			g.process_mode = Node.PROCESS_MODE_DISABLED
 	out["debug_guards_off"] = await _sample(6.0, keep)
 	result["colony"] = out
+
+# --- Stage 1: each converted lookup, the old way and the new, and what a standing-still frame looks at ----------------------
+
+# Median ms of one call, with the debug switch on (the old way) and off.
+func _old_new(f: Callable, reps: int = 15) -> Dictionary:
+	var Index = load("res://scripts/spatial_index.gd")
+	Index.full_scan = true
+	var old: float = _time(f, reps)
+	Index.full_scan = false
+	return {"old_ms": old, "new_ms": _time(f, reps)}
+
+func _lookups() -> void:
+	var tree: SceneTree = get_tree()
+	var Index = load("res://scripts/spatial_index.gd")
+	var Foot = load("res://scripts/footprints.gd")
+	var Ground = load("res://scripts/ground_placement.gd")
+	var Logi = load("res://scripts/logistics.gd")
+	var Hover = load("res://scripts/hover_names.gd")
+	var Beds = load("res://scripts/bed_finder.gd")
+	var colony: Node = tree.get_first_node_in_group("colony")
+	var player: Node2D = world.get_node("MainCharacter")
+	var friend: Node2D = colony.colonists[0]
+	var out: Dictionary = {}
+	# standing still: nobody else working, 600 frames
+	for c in colony.colonists:
+		c.process_mode = Node.PROCESS_MODE_DISABLED
+	await _frames(60)
+	var most: int = 0
+	var total: int = 0
+	var before: int = Index.cells_visited + Index.objects_visited
+	for i in 600:
+		await tree.process_frame
+		var now: int = Index.cells_visited + Index.objects_visited
+		most = maxi(most, now - before)
+		total += now - before
+		before = now
+	out["standing_still_600_frames"] = {"most_per_frame": most, "mean_per_frame": snappedf(total / 600.0, 0.1)}
+	var inter: Node = player.get_node("Interaction")
+	var water: Node = tree.get_first_node_in_group("water_layer")
+	var spots: Array = _land_spots(200)
+	var calls: Dictionary = {}
+	calls["nearest water"] = _old_new(func() -> void: WaterMapLib.nearest_water(player.global_position, true))
+	calls["nearest ocean"] = _old_new(func() -> void: WaterMapLib.nearest_ocean(player.global_position))
+	calls["fresh water for a job"] = _old_new(func() -> void: WaterMapLib.find_fresh_water_near(player.global_position))
+	var step: Array = [0]
+	calls["both water sounds, walking (per move)"] = _old_new(func() -> void:
+		step[0] += 1
+		var at: Vector2 = player.global_position + Vector2(step[0] % 40, 0)
+		water.listen(1, at, 288.0)
+		water.listen(2, at, 320.0), 41)
+	calls["50 placement checks (rect_blocked)"] = _old_new(func() -> void:
+		for s in spots.slice(0, 50):
+			Foot.rect_blocked(tree, Rect2(s - Vector2(8, 8), Vector2(16, 16))))
+	calls["20 free-ground searches"] = _old_new(func() -> void:
+		for s in spots.slice(0, 20):
+			Ground.find_free_ground_near(tree, s, Vector2(14, 10), Rect2(0, 0, side * 32, side * 32)), 5)
+	calls["prompt candidates (per frame)"] = _old_new(func() -> void: inter._candidates([] if Index.full_scan else inter._spots()))
+	calls["hover name (per frame)"] = _old_new(func() -> void: Hover.hovered(tree, player.position + Vector2(30, -10), player))
+	calls["nearest large stone"] = _old_new(func() -> void: Logi.nearest_stone(tree, player.position))
+	calls["material source (branch)"] = _old_new(func() -> void: Logi.material_source(tree, &"branch", player.position))
+	calls["loose logs"] = _old_new(func() -> void: Logi.loose_logs(tree))
+	calls["crate items"] = _old_new(func() -> void: Logi.crate_items(tree))
+	calls["ripe bush"] = _old_new(func() -> void: friend.eat._find_ripe_bush())
+	calls["bed"] = _old_new(func() -> void: Beds.choose(tree, friend, friend.position, null))
+	# the job searches with work all over the map: 300 trees, 300 loose logs / piles / stones, 100 blueprints
+	var Piles = load("res://scripts/plank_piles.gd")
+	var Stone = load("res://scripts/large_stone.gd")
+	_storage(_near_spots(player.position, 1, 90.0)[0])
+	var places: Array = _land_spots(800)
+	var table_type: Resource = load("res://assets/table_type.tres")
+	var trees: Array = []
+	var blueprints: Array = []
+	for i in places.size():
+		var node: Node2D
+		match i % 8:
+			0, 1, 2:
+				node = load("res://scenes/Tree.tscn").instantiate()
+				trees.append(node)
+			3:
+				node = load("res://scenes/Building.tscn").instantiate()
+				node.building_type = table_type
+				blueprints.append(node)
+			4, 5:
+				node = Piles.PILE_SCENE.instantiate()
+				node.count = 2
+			_:
+				node = Stone.new()
+		node.position = places[i]
+		world.add_child(node)
+	await _frames(10)
+	friend.position = player.position + Vector2(20, 0)
+	var picking := func(roles: Array, task: String) -> void:
+		friend.order_ai._skips.clear()
+		friend.orders.tasks.clear()
+		friend.orders.roles.clear()
+		for r in roles:
+			friend.orders.roles.append(r)
+		if task == "chop":
+			friend.orders.ensure_task(&"chop")["trees"] = trees.duplicate()
+		elif task == "build":
+			friend.orders.ensure_task(&"build")["blueprints"] = blueprints.duplicate()
+		var job = colony.job_board.pick_for(friend)
+		if job != null:
+			job.release()
+	calls["job pick: hauler, 800 things"] = _old_new(func() -> void: picking.call([&"hauler"], ""), 9)
+	calls["job pick: lumberjack"] = _old_new(func() -> void: picking.call([&"lumberjack"], ""), 9)
+	calls["job pick: builder, 100 blueprints"] = _old_new(func() -> void: picking.call([&"builder"], ""), 9)
+	calls["job pick: chop task, 300 trees"] = _old_new(func() -> void: picking.call([], "chop"), 9)
+	friend.orders.tasks.clear()
+	friend.orders.roles.clear()
+	friend.orders.ensure_task(&"chop")["trees"] = trees.duplicate()
+	friend.orders.ensure_task(&"build")["blueprints"] = blueprints.duplicate()
+	var marks: Node = tree.get_first_node_in_group("designation_mode")
+	calls["draw 400 marks (per frame)"] = _old_new(func() -> void: marks._update_marks())
+	out["calls"] = calls
+	result["lookups"] = out

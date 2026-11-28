@@ -257,6 +257,11 @@ func _ready() -> void:
 	if starts_built:
 		state = State.BUILT
 		build_progress = BUILD_HITS
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 # A blueprint is a ghost that solidifies with every hammer hit (ghost_alpha at the start, fully solid when
 # finished), and flashes brighter for a moment on each hit (see flash()).

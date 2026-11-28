@@ -49,6 +49,10 @@ func _ready() -> void:
 	z_index = DrawLayers.LABELS
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 
+# May it go: no bar on it, and what it is about is not on the screen.
+func idle_off_screen(view: Rect2) -> bool:
+	return not _bar_on and _alive() and not view.has_point(target.global_position) and not target.is_in_group("piers")
+
 func _alive() -> bool:
 	return target != null and is_instance_valid(target) and not target.is_queued_for_deletion()
 

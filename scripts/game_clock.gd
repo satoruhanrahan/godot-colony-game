@@ -12229,6 +12229,7 @@ func _c25_no_fresh(world: Node, friend, colony: Node) -> void:
 	WaterMap.creek_tiles.clear()
 	WaterMap._astar = null
 	WaterMap._build_astar()
+	WaterMap.changed()
 	m.farm_cache_clear()
 	var none_found: bool = WaterMap.find_fresh_water_near(centre).x < -9000
 	_c7_ready(friend, centre + Vector2(-20, 36))
@@ -12247,6 +12248,7 @@ func _c25_no_fresh(world: Node, friend, colony: Node) -> void:
 	WaterMap.creek_tiles = saved_creek
 	WaterMap._astar = null
 	WaterMap._build_astar()
+	WaterMap.changed()
 	m.farm_cache_clear()
 	await get_tree().process_frame
 
@@ -27487,3 +27489,10 @@ func _c54_mine(world: Node, colony: Node, player, friend) -> void:
 	_q("M7", "at completion the real building replaces both at full opacity: blueprint and mound gone %s, opacity %.2f, I walk in through its door %s, the dark and its light are on %s, and I dig a cell %s" % [gone, finished["alpha"], went_in, lit, dug], gone and float(finished["alpha"]) > 0.97 and went_in and lit and dug)
 	_q("M9", "hover text by state: mound '%s'; ordered '%s' (the mound says nothing of its own then %s); 2 planks and 1 log '%s'; half dug '%s'; finished '%s'" % [plain_name, hover_ordered, name_planned == "", hover_partial, digging_hover, final_name], plain_name == "Rocky mound. A mine could be dug here." and hover_ordered == "Mine entrance (blueprint) / Needs: Planks 0/4, Logs 0/2" and name_planned == "" and hover_partial == "Mine entrance (blueprint) / Needs: Planks 2/4, Logs 1/2" and digging_hover.begins_with("Mine entrance (blueprint) / Ready to dig (") and final_name == "Mine entrance")
 	friend.process_mode = Node.PROCESS_MODE_INHERIT
+
+# World 55: the spatial index (stage 1 of the scale-up): the index against full scans, every converted lookup old against new, what a frame looks at (index_check.gd).
+func _self_check_world55() -> void:
+	var check: Node = load("res://scripts/index_check.gd").new()
+	add_child(check)
+	await check.run(self)
+	check.queue_free()

@@ -35,6 +35,11 @@ func _ready() -> void:
 			_sprite.position = Vector2(-float(tex.get_width()) * 0.5, -float(tex.get_height()))
 		add_child(_sprite)
 	queue_redraw()
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _process(delta: float) -> void:
 	_t += delta

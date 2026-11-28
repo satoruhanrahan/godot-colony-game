@@ -34,13 +34,27 @@ static func rect_blocked(scene_tree: SceneTree, rect: Rect2) -> bool:
 	# Any water (deep or shallow) blocks building, tilling and putting things down.
 	if WaterMap.rect_has_water(rect):
 		return true
-	for node in scene_tree.get_nodes_in_group("build_blockers"):
+	# (only what stands near the rectangle: SpatialIndex)
+	for node in SpatialIndex.around(scene_tree, "build_blockers", rect, SpatialIndex.SOLID_REACH):
 		if rect.intersects(blocker_rect(node)):
 			return true
-	for tree in scene_tree.get_nodes_in_group("trees"):
+	for tree in SpatialIndex.around(scene_tree, "trees", rect, SpatialIndex.SOLID_REACH):
 		if tree.has_node("Trunk") and rect.intersects(tree_rect(tree)):
 			return true
 	return false
+
+# The collision rectangles (as base_rects gives them) of the solid things near `rect`: every one that can reach into it, and maybe some that do not. In no particular order:
+# for asking "is anything solid here?", not for planning a walk (base_rects, which the planner takes whole; narrowing that is stage 2 of the scale-up).
+static func base_rects_near(scene_tree: SceneTree, rect: Rect2) -> Array[Rect2]:
+	var rects: Array[Rect2] = []
+	for group in ["build_blockers", "trees"]:
+		for node in SpatialIndex.around(scene_tree, group, rect, SpatialIndex.SOLID_REACH):
+			var shape_node: CollisionShape2D = node.get_node_or_null("Collision/Shape")
+			if shape_node == null or shape_node.disabled or not shape_node.shape is RectangleShape2D:
+				continue
+			var size: Vector2 = shape_node.shape.size
+			rects.append(Rect2(shape_node.global_position - size * 0.5, size))
+	return rects
 
 # World-space collision rectangles of everything solid (buildings, Sawmill, Storage,
 # standing trees), for walking around.

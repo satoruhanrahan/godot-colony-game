@@ -37,5 +37,10 @@ func _ready() -> void:
 		PlankGuard.enabled = false
 	for n in OS.get_environment("SEQ").split(","):
 		await clock.call("_self_check_world" + n)
+		# whatever the world did, the spatial index must still agree with a full scan of the groups and of the water
+		var wrong: Array = SpatialIndex.world().check(get_tree()) + SpatialIndex.check_water()
+		print("INDEX CHECK after world %s: %d difference(s)" % [n, wrong.size()])
+		if not wrong.is_empty():
+			print("SELF-CHECK: {IX} the spatial index after world %s: %s FAIL" % [n, str(wrong.slice(0, 5))])
 	print("XTEST DONE")
 	get_tree().quit()

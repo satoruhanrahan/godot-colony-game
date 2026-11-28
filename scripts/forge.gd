@@ -109,6 +109,11 @@ func _ready() -> void:
 	glow.material = mat
 	glow.visible = false
 	Ui.register_closable(Callable(self, "is_panel_open"), Callable(self, "close"), "the forge panel", Ui.TIER_PANEL)
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _exit_tree() -> void:
 	if is_instance_valid(_root):
@@ -148,7 +153,7 @@ func hammer_spot_world() -> Vector2:
 
 func _loose(kind: StringName) -> Array:
 	var out: Array = []
-	for it in get_tree().get_nodes_in_group("ground_items"):
+	for it in SpatialIndex.items(get_tree(), [kind]):
 		if it.kind != kind or it.is_queued_for_deletion() or not it.visible:
 			continue
 		if it.get_parent() != null and it.get_parent().is_in_group("tables"):

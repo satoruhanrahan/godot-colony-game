@@ -472,7 +472,7 @@ func _process(_delta: float) -> void:
 	if intro_preview:
 		return
 	if opening_mode and not _first_pit_built:
-		for pit in get_tree().get_nodes_in_group("pit_saws"):
+		for pit in SpatialIndex.counted(get_tree().get_nodes_in_group("pit_saws")):
 			if pit.is_built():
 				_first_pit_built = true
 	if opening_mode and toolbox != null:
@@ -487,7 +487,7 @@ func _in_toolbox(tool: StringName) -> bool:
 func _held_by_a_colonist(tool: StringName) -> bool:
 	if toolbox != null and is_instance_valid(toolbox) and toolbox.borrowed_by(tool) != null:
 		return true
-	for c in get_tree().get_nodes_in_group("colonists"):
+	for c in SpatialIndex.counted(get_tree().get_nodes_in_group("colonists")):
 		if c.get("order_ai") != null and c.order_ai.tools != null and c.order_ai.tools.held == tool:
 			return true
 	return false

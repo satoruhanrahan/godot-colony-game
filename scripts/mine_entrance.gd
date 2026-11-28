@@ -61,6 +61,11 @@ func _ready() -> void:
 		_art_rect = Rect2(_sprite.position + Vector2(used.position), Vector2(used.size))
 		add_child(_sprite)
 	queue_redraw()
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 # The placeholder: a grey rock face with a dark doorway (and a lighter top edge), drawn from the origin up.
 func _draw() -> void:

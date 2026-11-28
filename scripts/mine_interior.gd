@@ -1008,7 +1008,8 @@ func colonist_finish(who, c: Vector2i) -> int:
 func loose_items() -> Array:
 	var out: Array = []
 	var rect: Rect2 = rect_world()
-	for it in get_tree().get_nodes_in_group("ground_items"):
+	var here: Array = get_tree().get_nodes_in_group("ground_items") if SpatialIndex.full_scan else SpatialIndex.world().query_rect("ground_items", rect)
+	for it in here:
 		if is_instance_valid(it) and not it.is_queued_for_deletion() and rect.has_point(it.global_position):
 			out.append(it)
 	return out

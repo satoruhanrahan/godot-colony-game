@@ -40,6 +40,11 @@ var reserved: int = 0
 func _ready() -> void:
 	add_to_group("plank_piles")
 	_refresh()
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _refresh() -> void:
 	if sprite == null or count <= 0:

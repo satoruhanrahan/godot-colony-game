@@ -27,27 +27,38 @@ static func reachable(tree: SceneTree, bed) -> bool:
 	return not Footprints.rect_blocked(tree, Rect2(p - Vector2(4, 2), Vector2(8, 4)))
 
 static func choose(tree: SceneTree, who, from: Vector2, home, avoid: Array = [], allow_interior: bool = true):
-	var best = null
-	var best_key: float = INF
-	for bed in tree.get_nodes_in_group("beds"):
+	var weight: float = 1000.0 if home != null else QUALITY_PX_PER_RECOVERY
+	var usable := func(bed) -> bool:
 		if avoid.has(bed) or not bed.is_free_for(who):
-			continue
+			return false
 		var room: Node2D = bed.interior_node()
-		var distance: float
 		if room != null:
 			var h = room.building
 			# (Only a finished house has beds that count; a storage's room is no bedroom.)
 			if not allow_interior or h == null or not is_instance_valid(h) or h.is_in_group("storages") or h.state != h.State.BUILT:
-				continue
-			if home != null and h != home:
-				continue
-			distance = from.distance_to(h.door_position())
-		else:
-			if home != null or not reachable(tree, bed):
-				continue
-			distance = from.distance_to(bed.global_position)
-		# A housed colonist prefers the better bed whatever the distance.
-		var key: float = distance - (1000.0 if home != null else QUALITY_PX_PER_RECOVERY) * bed.recovery_fraction()
+				return false
+			return home == null or h == home
+		return home == null and reachable(tree, bed)
+	# the distance, less what a better bed is worth (a housed colonist prefers the better bed whatever the distance)
+	var key_of := func(bed: Node, _pos: Vector2) -> float:
+		var room: Node2D = bed.interior_node()
+		var distance: float = from.distance_to(room.building.door_position()) if room != null else from.distance_to(bed.global_position)
+		return distance - weight * bed.recovery_fraction()
+	if not SpatialIndex.full_scan:
+		# (outwards from him, ring by ring; the best recovery any bed can have bounds what a bed of a farther ring can be worth)
+		var most: float = 1.0
+		var clock: Node = tree.get_first_node_in_group("game_clock")
+		if clock != null:
+			most = maxf(most, clock.hay_recovery_fraction)
+			for share in clock.wooden_bed_recovery:
+				most = maxf(most, share)
+		return SpatialIndex.world().least(["beds"], from, key_of, -weight * most, false, usable)
+	var best = null
+	var best_key: float = INF
+	for bed in tree.get_nodes_in_group("beds"):
+		if not usable.call(bed):
+			continue
+		var key: float = key_of.call(bed, bed.global_position)
 		if key < best_key:
 			best_key = key
 			best = bed

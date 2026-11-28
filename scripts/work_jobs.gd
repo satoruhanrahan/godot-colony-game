@@ -1651,6 +1651,52 @@ static func pick(colonist) -> JobBoardScript.Job:
 static func _live(list: Array, ai: Node) -> Array:
 	return list.filter(func(n) -> bool: return is_instance_valid(n) and not ai.is_skipped(n))
 
+# --- Looking for work outwards ------------------------------------------------------------------------------------------------------------
+#
+# The candidates are tried in the order of the walk (or of the straight distance) from him, found ring by ring in the SpatialIndex, or picked out of a list of marks one
+# least at a time: nothing is sorted and, for the things of the world, nothing past the one he takes is looked at. SpatialIndex.first_that settles ties the old way.
+
+# A search by the walk from him, by the straight distance squared.
+static func _by_walk(colonist) -> SpatialIndex.Ranked:
+	var tree: SceneTree = colonist.get_tree()
+	var from: Vector2 = colonist.position
+	return SpatialIndex.Ranked.new(SpatialIndex.world(), Logistics.walk_origin(tree, from), func(_n: Node, pos: Vector2) -> float: return Logistics.travel_cost(tree, from, pos), Logistics.walk_base(tree, from), false)
+
+static func _by_distance(colonist) -> SpatialIndex.Ranked:
+	var from: Vector2 = colonist.position
+	return SpatialIndex.Ranked.new(SpatialIndex.world(), from, func(n: Node, _pos: Vector2) -> float: return from.distance_squared_to(n.position), 0.0, true)
+
+# The things of `list` taking part in a search.
+static func _listed(ranked: SpatialIndex.Ranked, list: Array) -> SpatialIndex.Ranked:
+	for n in list:
+		ranked.add_extra(n, null, n.global_position)
+	return ranked
+
+# The whole list sorted by the walk / by the straight distance (the old way: settles ties, and what the self-check compares with).
+static func _sorted_by_walk(colonist, list: Array) -> Array:
+	var tree: SceneTree = colonist.get_tree()
+	var order: Array = list.duplicate()
+	order.sort_custom(func(a: Node2D, b: Node2D) -> bool: return Logistics.travel_cost(tree, colonist.position, a.global_position) < Logistics.travel_cost(tree, colonist.position, b.global_position))
+	return order
+
+static func _sorted_by_distance(colonist, list: Array) -> Array:
+	var order: Array = list.duplicate()
+	order.sort_custom(func(a: Node2D, b: Node2D) -> bool: return colonist.position.distance_squared_to(a.position) < colonist.position.distance_squared_to(b.position))
+	return order
+
+static func _as_candidates(nodes: Array) -> Array:
+	return nodes.map(func(n) -> Dictionary: return {"node": n, "tag": null})
+
+# Runs a search: `sorted()` gives the old fully sorted node list (used for ties, and for everything with the debug switch), `attempt(node)` returns the job or null.
+static func _first_job(ranked: SpatialIndex.Ranked, sorted: Callable, attempt: Callable):
+	if SpatialIndex.full_scan:
+		for n in sorted.call():
+			var job = attempt.call(n)
+			if job != null:
+				return job
+		return null
+	return SpatialIndex.first_that(ranked, func() -> Array: return _as_candidates(sorted.call()), func(cand: Dictionary): return attempt.call(cand["node"]))
+
 # Is a task's list finished (the colonist reports and the task goes)?
 static func _finish_task(colonist, task: Dictionary, text: String) -> void:
 	colonist.orders.tasks.erase(task)
@@ -1668,17 +1714,17 @@ static func _task_job(colonist, task: Dictionary) -> JobBoardScript.Job:
 			if task["trees"].is_empty():
 				_finish_task(colonist, task, "Done chopping.")
 				return null
-			var order: Array = _live(task["trees"], ai)
-			order.sort_custom(func(a: Node2D, b: Node2D) -> bool: return colonist.position.distance_squared_to(a.position) < colonist.position.distance_squared_to(b.position))
+			var live: Array = _live(task["trees"], ai)
 			# (a tree needs the axe unless it is only a log now)
-			if not order.is_empty() and order.any(func(t) -> bool: return t.is_standing() or t.is_felled()) and not ai.tools.can_start(WorkActions.tool_of(&"chop")):
+			if not live.is_empty() and live.any(func(t) -> bool: return t.is_standing() or t.is_felled()) and not ai.tools.can_start(WorkActions.tool_of(&"chop")):
 				return null
-			for t in order:
+			var chosen = _first_job(_listed(_by_distance(colonist), live), func() -> Array: return _sorted_by_distance(colonist, live), func(t):
 				var job: ChopJob = ChopJob.new()
 				job.setup(colonist, task, &"")
 				job.init_tree(t, true)
-				if job.claim(colonist):
-					return job
+				return job if job.claim(colonist) else null)
+			if chosen != null:
+				return chosen
 		&"saw":
 			var pit = task.get("saw")
 			if pit == null or not is_instance_valid(pit):
@@ -1716,16 +1762,16 @@ static func _task_job(colonist, task: Dictionary) -> JobBoardScript.Job:
 			if task["boulders"].is_empty():
 				_finish_task(colonist, task, "Done quarrying.")
 				return null
-			var quarry_order: Array = _live(task["boulders"], ai)
-			quarry_order.sort_custom(func(a: Node2D, b: Node2D) -> bool: return colonist.position.distance_squared_to(a.position) < colonist.position.distance_squared_to(b.position))
-			if not quarry_order.is_empty() and not ai.tools.can_start(WorkActions.tool_of(&"quarry")):
+			var marked: Array = _live(task["boulders"], ai)
+			if not marked.is_empty() and not ai.tools.can_start(WorkActions.tool_of(&"quarry")):
 				return null
-			for bq in quarry_order:
+			var quarry = _first_job(_listed(_by_distance(colonist), marked), func() -> Array: return _sorted_by_distance(colonist, marked), func(bq):
 				var qj: QuarryJob = QuarryJob.new()
 				qj.setup(colonist, task, &"")
 				qj.init_boulder(bq)
-				if qj.claim(colonist):
-					return qj
+				return qj if qj.claim(colonist) else null)
+			if quarry != null:
+				return quarry
 		&"dig":
 			# the dig order: the same dig job as the Miner role's, for the cells marked in the mine, until none is left (mine_jobs.gd, task_job)
 			return load("res://scripts/mine_jobs.gd").task_job(colonist, task)
@@ -1734,16 +1780,16 @@ static func _task_job(colonist, task: Dictionary) -> JobBoardScript.Job:
 			if task["blueprints"].is_empty():
 				_finish_task(colonist, task, "Done building.")
 				return null
-			var order2: Array = _live(task["blueprints"], ai)
-			order2.sort_custom(func(a: Node2D, b: Node2D) -> bool: return Logistics.travel_cost(tree, colonist.position, a.global_position) < Logistics.travel_cost(tree, colonist.position, b.global_position))
-			if not order2.is_empty() and not ai.tools.can_start(WorkActions.tool_of(&"build")):
+			var marks: Array = _live(task["blueprints"], ai)
+			if not marks.is_empty() and not ai.tools.can_start(WorkActions.tool_of(&"build")):
 				return null
-			for b in order2:
+			var build = _first_job(_listed(_by_walk(colonist), marks), func() -> Array: return _sorted_by_walk(colonist, marks), func(b):
 				var bj: BuildJob = BuildJob.new()
 				bj.setup(colonist, task, &"")
 				bj.init_blueprint(b)
-				if bj.claim(colonist):
-					return bj
+				return bj if bj.claim(colonist) else null)
+			if build != null:
+				return build
 	return null
 
 # The Builder's quarry: when the blueprints outdoors still miss more large stones than there are in the world, he quarries the nearest boulder with a charge left.
@@ -1760,21 +1806,22 @@ static func _builder_quarry(colonist, bps: Array) -> JobBoardScript.Job:
 	for s in tree.get_nodes_in_group("large_stones"):
 		if not s.is_queued_for_deletion():
 			stones += 1
-	if stones >= missing:
+			# (enough of them: how many more there are does not matter)
+			if stones >= missing:
+				return null
+	var wanted := func(b) -> bool: return b.charges > 0 and (b.claimed_by == null or not is_instance_valid(b.claimed_by)) and not ai.is_skipped(b)
+	var ranked: SpatialIndex.Ranked = _by_walk(colonist)
+	ranked.add_kind("boulders", wanted)
+	var sorted := func() -> Array: return _sorted_by_walk(colonist, tree.get_nodes_in_group("boulders").filter(wanted))
+	if (sorted.call().is_empty() if SpatialIndex.full_scan else not ranked.has_any()):
 		return null
-	var boulders: Array = _live(tree.get_nodes_in_group("boulders").filter(func(b) -> bool: return b.charges > 0 and (b.claimed_by == null or not is_instance_valid(b.claimed_by))), ai)
-	if boulders.is_empty():
-		return null
-	boulders.sort_custom(func(a: Node2D, b: Node2D) -> bool: return Logistics.travel_cost(tree, colonist.position, a.global_position) < Logistics.travel_cost(tree, colonist.position, b.global_position))
 	if not ai.tools.can_start(WorkActions.tool_of(&"quarry")):
 		return null
-	for bq in boulders:
+	return _first_job(ranked, sorted, func(bq):
 		var qj: QuarryJob = QuarryJob.new()
 		qj.setup(colonist, {}, &"builder")
 		qj.init_boulder(bq)
-		if qj.claim(colonist):
-			return qj
-	return null
+		return qj if qj.claim(colonist) else null)
 
 static func _storage_has_logs(tree: SceneTree) -> bool:
 	for s in tree.get_nodes_in_group("storages"):
@@ -1788,7 +1835,7 @@ static func _pile_near(pit: Node2D, tree: SceneTree, colonist) -> Node2D:
 	# (The planks the pit saw makes lie in a pile beside it, already stacked. Only a colonist who is also a Hauler carries them to Storage.)
 	if not colonist.orders.has_role(&"hauler") or Logistics.plank_destination(tree, colonist.position).is_empty():
 		return null
-	var piles: Array = Logistics.free_piles(tree).filter(func(p) -> bool: return p.global_position.distance_to(pit.global_position) <= STACK_RADIUS_PX and not ai.is_skipped(p))
+	var piles: Array = SpatialIndex.near(tree, "plank_piles", [pit.global_position], STACK_RADIUS_PX).filter(func(p) -> bool: return p.available() > 0 and p.global_position.distance_to(pit.global_position) <= STACK_RADIUS_PX and not ai.is_skipped(p))
 	return Logistics.nearest(piles, colonist.position)
 
 static func _zone_has_work(tree: SceneTree, zone: Rect2) -> bool:
@@ -1805,95 +1852,167 @@ static func _zone_has_work(tree: SceneTree, zone: Rect2) -> bool:
 
 # The nearest loose log / plank pile / crate item (inside `zone` when given) that has somewhere to go, as a job.
 static func _haul_job(colonist, task: Dictionary, role: StringName, zone: Rect2 = Rect2()) -> JobBoardScript.Job:
+	return haul_try(colonist, zone, func(cand: Dictionary): return _haul_attempt(colonist, task, role, cand))
+
+# Offers what a hauler may carry to `attempt(candidate)` in the order of the walk, until it takes one (returns what it returned, else null).
+static func haul_try(colonist, zone: Rect2, attempt: Callable):
+	if SpatialIndex.full_scan:
+		for cand in haul_candidates(colonist, zone):
+			var scanned = attempt.call(cand)
+			if scanned != null:
+				return scanned
+		return null
+	var ranked: SpatialIndex.Ranked = haul_search(colonist, zone)
+	# a tool lying about is only fetched back to the toolbox when there is nothing else to carry
+	if not ranked.has_any():
+		for cand in _stray_candidates(colonist, zone):
+			var tool_job = attempt.call(cand)
+			if tool_job != null:
+				return tool_job
+		return null
+	return SpatialIndex.first_that(ranked, func() -> Array: return haul_candidates(colonist, zone), attempt)
+
+# What a hauler may carry, looked for ring by ring from him: the same things haul_candidates lists.
+static func haul_search(colonist, zone: Rect2) -> SpatialIndex.Ranked:
+	var ai: Node = colonist.order_ai
+	var tree: SceneTree = colonist.get_tree()
+	var zoned: bool = zone.size != Vector2.ZERO
+	var ranked: SpatialIndex.Ranked = _by_walk(colonist)
+	ranked.add_kind("logs", func(t) -> bool: return t.is_delimbed() and t.logs_ready > 0 and t.log_claimed_by == null and t.log_node() != null and not ai.is_skipped(t) and (not zoned or zone.has_point(t.log_node().global_position)), "log")
+	ranked.add_kind("plank_piles", func(p) -> bool: return p.available() > 0 and not ai.is_skipped(p) and (not zoned or zone.has_point(p.global_position)), "plank")
+	var item_ok := func(i) -> bool:
+		if i.is_queued_for_deletion() or not i.visible or i.get_parent() is Node2D and i.get_parent().is_in_group("tables") or MineInterior.at_point(i.global_position) != null:
+			return false
+		return not ai.is_skipped(i) and (i.get_meta(&"claimed_by") if i.has_meta(&"claimed_by") else null) == null and (not zoned or zone.has_point(i.global_position))
+	for type in Logistics.CRATE_ITEMS:
+		ranked.add_kind("item:%s" % type, item_ok, "item")
+	# the ore and the stone lying in the mine (nobody digs them out for himself: the Hauler brings them out one at a time)
+	for mi in load("res://scripts/mine_jobs.gd").hauler_items(colonist):
+		if not zoned:
+			ranked.add_extra(mi, "mine_item", mi.global_position)
+	var wanted: Array = [null]
+	var any_storage: bool = tree.get_first_node_in_group("storages") != null
+	ranked.add_kind("large_stones", func(st) -> bool:
+		if st.is_queued_for_deletion() or st.is_claimed() or ai.is_skipped(st) or (zoned and not zone.has_point(st.global_position)):
+			return false
+		if not st.in_yard and any_storage:
+			return true
+		if wanted[0] == null:
+			wanted[0] = _stone_wanted(tree)
+		return wanted[0], "stone")
+	return ranked
+
+# Does a blueprint outdoors still need a large stone?
+static func _stone_wanted(tree: SceneTree) -> bool:
+	for bp_node in Logistics.blueprints(tree):
+		if bp_node.material_missing(&"large_stone") > 0 and Logistics.room_of(tree, bp_node.global_position) == null:
+			return true
+	return false
+
+# Everything a hauler may carry, sorted by the walk (the old way: settles ties, and what the self-check compares with).
+static func haul_candidates(colonist, zone: Rect2) -> Array:
 	var ai: Node = colonist.order_ai
 	var tree: SceneTree = colonist.get_tree()
 	var zoned: bool = zone.size != Vector2.ZERO
 	var candidates: Array = []
 	for t in Logistics.loose_logs(tree):
 		if not ai.is_skipped(t) and (not zoned or zone.has_point(t.log_node().global_position)):
-			candidates.append({"node": t, "kind": "log", "pos": t.log_node().global_position})
+			candidates.append({"node": t, "tag": "log", "pos": t.log_node().global_position})
 	for p in Logistics.free_piles(tree):
 		if not ai.is_skipped(p) and (not zoned or zone.has_point(p.global_position)):
-			candidates.append({"node": p, "kind": "plank", "pos": p.global_position})
+			candidates.append({"node": p, "tag": "plank", "pos": p.global_position})
 	for i in Logistics.crate_items(tree):
 		if not ai.is_skipped(i) and (i.get_meta(&"claimed_by") if i.has_meta(&"claimed_by") else null) == null and (not zoned or zone.has_point(i.global_position)):
-			candidates.append({"node": i, "kind": "item", "pos": i.global_position})
-	# the ore and the stone lying in the mine (nobody digs them out for himself: the Hauler brings them out one at a time)
+			candidates.append({"node": i, "tag": "item", "pos": i.global_position})
 	for mi in load("res://scripts/mine_jobs.gd").hauler_items(colonist):
 		if not zoned:
-			candidates.append({"node": mi, "kind": "mine_item", "pos": mi.global_position})
+			candidates.append({"node": mi, "tag": "mine_item", "pos": mi.global_position})
 	# large stones: those outside the Storage's yard go there (a Storage must be there), and any one goes to a blueprint that needs one
-	var stone_wanted: bool = false
-	for bp_node in Logistics.blueprints(tree):
-		if bp_node.material_missing(&"large_stone") > 0 and Logistics.room_of(tree, bp_node.global_position) == null:
-			stone_wanted = true
+	var stone_wanted: bool = _stone_wanted(tree)
 	for st in tree.get_nodes_in_group("large_stones"):
 		if st.is_queued_for_deletion() or st.is_claimed() or ai.is_skipped(st) or (zoned and not zone.has_point(st.global_position)):
 			continue
 		if (not st.in_yard and not tree.get_nodes_in_group("storages").is_empty()) or stone_wanted:
-			candidates.append({"node": st, "kind": "stone", "pos": st.global_position})
-	# a tool lying about is only fetched back to the toolbox when there is nothing else to carry
+			candidates.append({"node": st, "tag": "stone", "pos": st.global_position})
 	if candidates.is_empty():
-		for tn in Logistics.stray_tools(tree, colonist.position):
-			if not ai.is_skipped(tn) and (not zoned or zone.has_point(tn.global_position)):
-				candidates.append({"node": tn, "kind": "tool", "pos": tn.global_position})
+		return _stray_candidates(colonist, zone)
+	return _by_cost(colonist, candidates)
+
+static func _stray_candidates(colonist, zone: Rect2) -> Array:
+	var ai: Node = colonist.order_ai
+	var zoned: bool = zone.size != Vector2.ZERO
+	var candidates: Array = []
+	for tn in Logistics.stray_tools(colonist.get_tree(), colonist.position):
+		if not ai.is_skipped(tn) and (not zoned or zone.has_point(tn.global_position)):
+			candidates.append({"node": tn, "tag": "tool", "pos": tn.global_position})
+	return _by_cost(colonist, candidates)
+
+static func _by_cost(colonist, candidates: Array) -> Array:
+	var tree: SceneTree = colonist.get_tree()
 	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Logistics.travel_cost(tree, colonist.position, a["pos"]) < Logistics.travel_cost(tree, colonist.position, b["pos"]))
-	for cand in candidates:
-		var job: WorkJob = null
-		match cand["kind"]:
-			"log":
-				var cj: ChopJob = ChopJob.new()
-				cj.setup(colonist, task, role)
-				cj.init_tree(cand["node"], true, true)
-				job = cj
-			"plank":
-				var pj: HaulPlankJob = HaulPlankJob.new()
-				pj.setup(colonist, task, role)
-				pj.init_pile(cand["node"])
-				job = pj
-			"item":
-				var ij: HaulItemJob = HaulItemJob.new()
-				ij.setup(colonist, task, role)
-				ij.init_item(cand["node"])
-				job = ij
-			"stone":
-				var sj: StoneYardJob = StoneYardJob.new()
-				sj.setup(colonist, task, role)
-				sj.init_stone(cand["node"])
-				job = sj
-			"mine_item":
-				var mj = load("res://scripts/mine_jobs.gd").MineHaulJob.new()
-				mj.setup(colonist, task, role)
-				mj.init_item(cand["node"])
-				job = mj
-			"tool":
-				var tj: StrayToolJob = StrayToolJob.new()
-				tj.setup(colonist, task, role)
-				tj.init_tool(cand["node"])
-				job = tj
-		if cand["kind"] == "log" and Logistics.log_destination(tree, colonist.position, true).is_empty():
-			ai.fail("nowhere", "Nowhere to store it.")
-			ai.skip(cand["node"], SKIP_SECONDS)
-			continue
-		if job.claim(colonist):
-			return job
-	return null
+	return candidates
+
+# One candidate: the job for it, claimed, or null.
+static func _haul_attempt(colonist, task: Dictionary, role: StringName, cand: Dictionary):
+	var ai: Node = colonist.order_ai
+	var tree: SceneTree = colonist.get_tree()
+	var job: WorkJob = null
+	match cand["tag"]:
+		"log":
+			var cj: ChopJob = ChopJob.new()
+			cj.setup(colonist, task, role)
+			cj.init_tree(cand["node"], true, true)
+			job = cj
+		"plank":
+			var pj: HaulPlankJob = HaulPlankJob.new()
+			pj.setup(colonist, task, role)
+			pj.init_pile(cand["node"])
+			job = pj
+		"item":
+			var ij: HaulItemJob = HaulItemJob.new()
+			ij.setup(colonist, task, role)
+			ij.init_item(cand["node"])
+			job = ij
+		"stone":
+			var sj: StoneYardJob = StoneYardJob.new()
+			sj.setup(colonist, task, role)
+			sj.init_stone(cand["node"])
+			job = sj
+		"mine_item":
+			var mj = load("res://scripts/mine_jobs.gd").MineHaulJob.new()
+			mj.setup(colonist, task, role)
+			mj.init_item(cand["node"])
+			job = mj
+		"tool":
+			var tj: StrayToolJob = StrayToolJob.new()
+			tj.setup(colonist, task, role)
+			tj.init_tool(cand["node"])
+			job = tj
+	if cand["tag"] == "log" and Logistics.log_destination(tree, colonist.position, true).is_empty():
+		ai.fail("nowhere", "Nowhere to store it.")
+		ai.skip(cand["node"], SKIP_SECONDS)
+		return null
+	return job if job.claim(colonist) else null
 
 static func _role_job(colonist, role: StringName) -> JobBoardScript.Job:
 	var ai: Node = colonist.order_ai
 	var tree: SceneTree = colonist.get_tree()
 	match role:
 		&"lumberjack":
-			var near: Array = _live(tree.get_nodes_in_group("trees").filter(func(t) -> bool: return (t.is_standing() or t.is_felled()) and t.claimed_by == null and t.global_position.distance_to(colonist.position) <= ROLE_RADIUS_PX), ai)
-			near.sort_custom(func(a: Node2D, b: Node2D) -> bool: return colonist.position.distance_squared_to(a.position) < colonist.position.distance_squared_to(b.position))
-			if not near.is_empty() and not ai.tools.can_start(WorkActions.tool_of(&"chop")):
+			var wanted := func(t) -> bool: return (t.is_standing() or t.is_felled()) and t.claimed_by == null and t.global_position.distance_to(colonist.position) <= ROLE_RADIUS_PX and not ai.is_skipped(t)
+			var ranked: SpatialIndex.Ranked = _by_distance(colonist)
+			ranked.max_radius = ROLE_RADIUS_PX
+			ranked.add_kind("trees", wanted)
+			var sorted := func() -> Array: return _sorted_by_distance(colonist, SpatialIndex.near(tree, "trees", [colonist.position], ROLE_RADIUS_PX).filter(wanted))
+			if (not sorted.call().is_empty() if SpatialIndex.full_scan else ranked.has_any()) and not ai.tools.can_start(WorkActions.tool_of(&"chop")):
 				return null
-			for t in near:
+			var felling = _first_job(ranked, sorted, func(t):
 				var job: ChopJob = ChopJob.new()
 				job.setup(colonist, {}, role)
 				job.init_tree(t, true)
-				if job.claim(colonist):
-					return job
+				return job if job.claim(colonist) else null)
+			if felling != null:
+				return felling
 		&"sawyer":
 			var pits: Array = _live(tree.get_nodes_in_group("pit_saws").filter(func(p) -> bool: return p.is_built()), ai)
 			pits.sort_custom(func(a: Node2D, b: Node2D) -> bool: return colonist.position.distance_squared_to(a.position) < colonist.position.distance_squared_to(b.position))
@@ -1911,7 +2030,7 @@ static func _role_job(colonist, role: StringName) -> JobBoardScript.Job:
 				if sj.claim(colonist):
 					return sj
 			# felled trees are not logs yet: they must be trimmed first (the Lumberjack's work)
-			if not pits.is_empty() and Logistics.loose_logs(tree).is_empty() and not _storage_has_logs(tree) and not tree.get_nodes_in_group("trees").filter(func(t) -> bool: return t.is_felled()).is_empty():
+			if not pits.is_empty() and Logistics.loose_logs(tree).is_empty() and not _storage_has_logs(tree) and SpatialIndex.any_felled(tree):
 				ai.fail("untrimmed", "The trees need delimbing first.")
 		&"hauler":
 			return _haul_job(colonist, {}, role)
@@ -1925,19 +2044,19 @@ static func _role_job(colonist, role: StringName) -> JobBoardScript.Job:
 			return load("res://scripts/mine_jobs.gd").pick(colonist)
 		&"builder":
 			var bps: Array = _live(Logistics.blueprints(tree), ai)
-			bps.sort_custom(func(a: Node2D, b: Node2D) -> bool: return Logistics.travel_cost(tree, colonist.position, a.global_position) < Logistics.travel_cost(tree, colonist.position, b.global_position))
 			# a blueprint needs large stones and there are none (or too few): the Builder quarries one first (the Quarryman task, not a role of its own)
 			var quarrying: JobBoardScript.Job = _builder_quarry(colonist, bps)
 			if quarrying != null:
 				return quarrying
 			if not bps.is_empty() and not ai.tools.can_start(WorkActions.tool_of(&"build")):
 				return null
-			for b in bps:
+			var building = _first_job(_listed(_by_walk(colonist), bps), func() -> Array: return _sorted_by_walk(colonist, bps), func(b):
 				var bj: BuildJob = BuildJob.new()
 				bj.setup(colonist, {}, role)
 				bj.init_blueprint(b)
-				if bj.claim(colonist):
-					return bj
+				return bj if bj.claim(colonist) else null)
+			if building != null:
+				return building
 	return null
 
 # Counts for the status line of a task: how many things are left.

@@ -66,6 +66,11 @@ func _ready() -> void:
 	# (two lines: it grows upward, away from the crate)
 	count_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_refresh()
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 # Another picture for this crate (the starting crate's crate.png): used open and shut, standing where the usual picture stands (the bottom-centre of what is drawn on the node's origin).
 func set_art(picture: Texture2D) -> void:

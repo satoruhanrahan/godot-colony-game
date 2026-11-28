@@ -232,6 +232,11 @@ func _ready() -> void:
 	indicator.asleep_outdoors = func() -> bool: return state == State.SLEEPING_OUTSIDE or state == State.ON_BED or (state == State.INSIDE and in_room and rest.sleeping)
 	indicator.awake = func() -> bool: return not is_asleep() and not dead
 	add_child(indicator)
+	SpatialIndex.track(self)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _process(delta: float) -> void:
 	if dead:

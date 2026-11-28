@@ -39,7 +39,11 @@ var cell: Vector2i = Vector2i.ZERO
 var is_pit: bool = false
 var claimed_by = null
 # {"who", "left", "speed", "grace"}; empty when nobody is digging.
-var job: Dictionary = {}
+# (it only needs a frame while somebody is at work on it)
+var job: Dictionary = {}:
+	set(value):
+		job = value
+		set_process(not job.is_empty())
 # Seconds still to dig of a lump the player stopped half way (-1: none): never lost silently.
 var kept_left: float = -1.0
 var clay_total: int = 15
@@ -123,6 +127,12 @@ func _ready() -> void:
 	if not _oriented:
 		orient()
 	_refresh()
+	SpatialIndex.track(self)
+	set_process(not job.is_empty())
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_LOCAL_TRANSFORM_CHANGED:
+		SpatialIndex.moved(self)
 
 func _refresh() -> void:
 	if is_pit:
@@ -133,6 +143,7 @@ func _refresh() -> void:
 		sprite.texture = turned(load(ART) if ResourceLoader.exists(ART) else pit_texture(), turn, "deposit")
 		add_to_group("clay_deposits")
 		remove_from_group("clay_pits")
+	SpatialIndex.refresh(self)
 
 # The pit's picture until its own art exists: the deposit's tile with the clay band darkened and a hollow dug in it (made in memory; nothing is written to the art folder).
 static func pit_texture() -> Texture2D:

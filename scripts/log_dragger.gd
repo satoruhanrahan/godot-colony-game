@@ -120,3 +120,4 @@ func update() -> void:
 	# his feet; its points are relative to that position.
 	rope.position = Vector2(0, hp.y + LOG_Y + 1.0)
 	rope.points = PackedVector2Array([hand - rope.position, tip - rope.position])
+	SpatialIndex.log_moved(log_node)
