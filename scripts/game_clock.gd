@@ -75,7 +75,7 @@ signal day_changed(day: int)
 # A colonist or worker with less energy than this sleeps at once (even in the day): on a free bed if there
 # is one, else on his house's floor, else outdoors. A daytime nap on a bed or floor ends when his energy
 # reaches nap_wake_energy; an outdoor nap (which cannot gain energy) ends after nap_outdoor_max_seconds
-# clock-seconds, and he will not nap outdoors again for nap_retry_seconds.
+# clock-seconds, and he will not nap outdoors again for nap_retry_seconds (a colonist whose energy runs out altogether sleeps all the same, unless he is starving).
 @export var exhausted_threshold: float = 15.0
 @export var nap_wake_energy: float = 70.0
 @export var nap_outdoor_max_seconds: float = 60.0
@@ -556,6 +556,8 @@ func _self_check_storage_stock() -> void:
 
 # The checks that need frames to pass, one after the other (their lines are printed as each finishes).
 func _self_check_slow_part() -> void:
+	# (the older checks put settlers to work the moment they land: the first day's fear is off for them; world 51 checks it)
+	OS.set_environment("BB_NO_FEAR", "1")
 	# (the older worlds stand at fixed places and place buildings with no pit saw built: no boulders in their way, and the plank rule is off; world 28 puts both back)
 	_c28_boulders_away()
 	PlankGuard.enabled = false
@@ -612,6 +614,7 @@ func _self_check_slow_part() -> void:
 	await _self_check_world41()
 	await _self_check_world42()
 	await _self_check_world43()
+	await _self_check_world44()
 	PlankGuard.enabled = false
 	self_check_done = true
 
@@ -1073,7 +1076,7 @@ func _self_check_food_chain() -> void:
 	var refused_branch: String = player.use_crate(crate)
 	player.held_tool = &""
 	_fc("crate takes flatbread and a seed bag; a branch is refused", crate.count_of(&"flatbread") == 1 and crate.count_of(&"seed_bag") == 1 and refused_branch == "The crate does not take that.", crate.readout())
-	var why: String = Dismantle.block_reason(get_tree(), crate, player)
+	var why: String = load("res://scripts/dismantle.gd").block_reason(get_tree(), crate, player)
 	_fc("a crate holding a seed bag cannot be dismantled (it keeps its seeds)", why == Dismantle.NOT_EMPTY)
 	crate.add_item(&"berry", 3)
 	crate.add_item(&"flatbread", 2)
@@ -1593,7 +1596,7 @@ func _self_check_table_and_art() -> void:
 	for i in cfg.knead_presses:
 		player.board_press(board_on_table)
 	_tc("the board on the table takes water and kneads (%d presses) into dough" % cfg.knead_presses, poured == "" and board_on_table.dough, board_on_table.readout())
-	_tc("a table with a dough board on it cannot be dismantled", Dismantle.block_reason(get_tree(), table, player) == "Take the item off first.")
+	_tc("a table with a dough board on it cannot be dismantled", load("res://scripts/dismantle.gd").block_reason(get_tree(), table, player) == "Take the item off first.")
 	player.board_press(board_on_table)
 	_tc("empty hands take the dough first (the board stays on the table)", player.held_tool == &"dough" and not board_on_table.dough and is_instance_valid(board_on_table) and not table.is_empty())
 	# --- the dough goes on the stone and cooks
@@ -2732,7 +2735,11 @@ func _self_check_wooden_bed() -> void:
 
 # --- The six changes: put away closes, Move Toolbox, free placement indoors, no bed limit, the action chooser, blueprint text ------
 
+# (the tags and whether each held: a later check may add up earlier ones)
+var q_log: Dictionary = {}
+
 func _q(tag: String, text: String, ok: bool) -> void:
+	q_log[tag] = ok
 	print("SELF-CHECK: {%s} %-92s %s" % [tag, text, "OK" if ok else "FAIL"])
 
 func _self_check_world2() -> void:
@@ -3224,7 +3231,7 @@ func _c2_blueprint_text(world: Node, build) -> void:
 		var l1: Array = BlueprintText.lines(node)
 		if l0.size() == 2:
 			seen += 1
-			ok = ok and String(l0[1]).begins_with("Needs:") and (l1.is_empty() or String(l1[1]).begins_with("Ready to build (") or String(l1[1]).begins_with("Needs:"))
+			ok = ok and String(l0[1]).begins_with("Needs:") and (l1.is_empty() or String(l1[1]).begins_with("Ready to build (") or (type.mine_site and l0[0] == "Mine entrance (blueprint)" and String(l1[1]).begins_with("Ready to dig (")) or String(l1[1]).begins_with("Needs:"))
 			lines_out.append("%s: '%s' / '%s'  ->  '%s'  ->  '%s'" % [type.type_name, l0[0], l0[1], partial[1] if partial.size() == 2 else "-", l1[1] if l1.size() == 2 else "-"])
 		else:
 			lines_out.append("%s: (no blueprint text)" % type.type_name)
@@ -5945,6 +5952,7 @@ func _c11_axe(world: Node, friend, player) -> void:
 	var tools = ai.tools
 	var axes_before: int = box.kinds().count(&"axe")
 	var max_loose: int = 0
+	var copies_wrong: bool = false
 	var chopped_with: bool = true
 	var chops: int = 0
 	var strikes_seen: int = ai.strikes
@@ -5957,6 +5965,8 @@ func _c11_axe(world: Node, friend, player) -> void:
 		await get_tree().process_frame
 		var t: float = (Time.get_ticks_msec() - t0) / 1000.0
 		max_loose = maxi(max_loose, get_tree().get_nodes_in_group("axes").size())
+		if box.kinds().count(&"axe") + get_tree().get_nodes_in_group("axes").filter(func(n) -> bool: return not n.is_queued_for_deletion()).size() + (1 if tools.held == &"axe" else 0) != axes_before:
+			copies_wrong = true
 		if tools.held == &"axe" and took_t < 0.0:
 			took_t = t
 		if ai.strikes != strikes_seen:
@@ -5967,15 +5977,17 @@ func _c11_axe(world: Node, friend, player) -> void:
 		if ai.dragger.is_dragging():
 			if tools.held != &"":
 				dragging_with_axe = true
-			elif box.kinds().has(&"axe") and log_t < 0.0:
+			elif not _c30_loose(&"axe").is_empty() and log_t < 0.0:
 				stowed_for_log = true
 				log_t = t
 		if st.logs_stored >= 1 and ai.work_job == null:
 			break
 	var stored: bool = st.logs_stored >= 1
-	# after the work the axe is not held (it was put back before the log; nothing needs it now)
-	var done_back: bool = await _c7_wait(func() -> bool: return tools.held == &"" and box.kinds().has(&"axe"), 30.0)
-	_q("C1", "Lumberjack with the axe from the game's toolbox: took it at %.1fs, chopped and delimbed only with it in his hands (%s, %d swings), put it back in the toolbox before taking the log (%s, dragged with a tool in hands: %s), log stored (%s), axe in the box at the end (%s); loose axes on the ground at any time: %d (expected 0, the box held %d before)" % [took_t, chopped_with, chops, stowed_for_log, dragging_with_axe, stored, done_back, max_loose, axes_before], took_t > 0.0 and chopped_with and chops > 0 and stowed_for_log and not dragging_with_axe and stored and done_back and max_loose == 0)
+	# after the work the axe is not held (it was set down for the log and lies there)
+	var done_back: bool = await _c7_wait(func() -> bool: return tools.held == &"" and _c30_loose(&"axe").size() == 1, 30.0)
+	_q("C1", "Lumberjack with the axe from the game's toolbox: took it at %.1fs, chopped and delimbed only with it in his hands (%s, %d swings), set it on the ground to take the log (%s, dragged with a tool in hands: %s), log stored (%s), the axe lying there at the end (%s); at most %d loose at a time, always %d axe(s) in all (%s)" % [took_t, chopped_with, chops, stowed_for_log, dragging_with_axe, stored, done_back, max_loose, axes_before, not copies_wrong], took_t > 0.0 and chopped_with and chops > 0 and stowed_for_log and not dragging_with_axe and stored and done_back and max_loose == 1 and not copies_wrong)
+	await _c52_sweep(&"axe")
+	box.add_item(&"axe", 0)
 	for t in aside:
 		if is_instance_valid(t):
 			t.add_to_group("trees")
@@ -7587,10 +7599,14 @@ func _c15_toolbox_carry(world: Node, friend, player, box) -> void:
 	friend.begin_carry_help(null)
 	await get_tree().process_frame
 	var hands_free: bool = friend.order_ai.hands.is_empty()
-	var back: bool = box.kinds().has(&"hammer") and box.borrowed_by(&"hammer") == null
+	var back: bool = not box.kinds().has(&"hammer") and box.borrowed_by(&"hammer") == null and _c30_loose(&"hammer").size() >= 1
 	var helping: bool = friend.state == friend.State.HELPING_CARRY
 	friend.end_carry_help()
-	_q("H8", "the friend holds the hammer when the toolbox is lifted with me: it went back into the box at once %s (it was out: %s), his hands are free while he carries %s (state HELPING_CARRY %s), the box no longer lists it as lent %s" % [back, not hammers_in_box_before, hands_free, helping, box.borrowed_by(&"hammer") == null], back and hands_free and helping and not hammers_in_box_before)
+	for lying in _c30_loose(&"hammer"):
+		lying.remove_from_group("hammers")
+		lying.queue_free()
+	box.add_item(&"hammer", 0)
+	_q("H8", "the friend holds the hammer when the toolbox is lifted with me: it is set on the ground beside him at once, not into the box %s (it was out: %s), his hands are free while he carries %s (state HELPING_CARRY %s), the box no longer lists it as lent %s" % [back, not hammers_in_box_before, hands_free, helping, box.borrowed_by(&"hammer") == null], back and hands_free and helping and not hammers_in_box_before)
 	# and me: with a tool in my hands the one pickup rule puts it in the box first; with anything else in them I cannot lift it
 	player.hands.pick_up(&"hammer", 1, true)
 	var why: String = box.move_disabled_reason()
@@ -7598,7 +7614,7 @@ func _c15_toolbox_carry(world: Node, friend, player, box) -> void:
 	player.debug_hold(&"bucket")
 	var why_bucket: String = box.move_disabled_reason()
 	player.hands.clear()
-	_q("H8b", "lifting the toolbox with the friend while I hold a tool is allowed ('%s': the tool goes into the box first); holding a bucket: '%s'" % [why, why_bucket], why == "" and why_bucket == "Put down what you are holding first.")
+	_q("H8b", "lifting the toolbox with the friend while I hold a tool is allowed ('%s': the tool is set down first); holding a bucket: '%s'" % [why, why_bucket], why == "" and why_bucket == "Put down what you are holding first.")
 	friend.order_ai.release_all(true)
 	friend.orders.clear_work()
 	friend.set_stance(0)
@@ -12783,10 +12799,13 @@ func _c27_wear_ticks(world: Node, friend, player) -> void:
 	var strikes0: int = friend.order_ai.strikes
 	await _c7_wait(func() -> bool: return st.logs_stored >= 1, 90.0)
 	var strikes: int = friend.order_ai.strikes - strikes0
-	var worn_by: int = 120 - (box.durabilities(&"axe")[0] if box.durabilities(&"axe").size() > 0 else (ToolWear.norm(&"axe", friend.order_ai.tools.hands.durability)))
+	# (the axe lies where he set it down to drag the log)
+	var lying_axes: Array = _c30_loose(&"axe")
+	var worn_by: int = 120 - (box.durabilities(&"axe")[0] if box.durabilities(&"axe").size() > 0 else (ToolWear.norm(&"axe", int(lying_axes[0].durability)) if not lying_axes.is_empty() else ToolWear.norm(&"axe", friend.order_ai.tools.hands.durability)))
 	_q("T1", "durability per action tick: sizes %s (%s; no wear: seed bag, fire starter, basket %s); 3 ticks of each action cost exactly 3 (%s: %s); an action of another tool costs nothing (%s); the player's till press cost the hoe %d (-> %d), a chop does not wear a hoe %s, axe after a chop and a delimb %d; a real chop job of %d strikes wore the axe by %d" % [", ".join(sizes), sizes_ok, no_wear, per_ok, str(ticks), untouched, hoe0 - hoe1, hoe1, untouched_hoe, axe1, strikes, worn_by], sizes_ok and no_wear and per_ok and untouched and (hoe0 - hoe1) == 1 and untouched_hoe and axe1 == 118 and strikes >= 2 and worn_by == strikes)
 	_c8_clean(friend, [box, st, tree])
 	friend.orders.clear_work()
+	await _c52_sweep(&"axe")
 	# the saw blade lives in the pit saw: 100 sawing ticks (one every saw_tick_seconds of sawing); at 15 % the HUD says so, at 0 the saw will not start, and a fresh blade swaps in
 	var pit = _c14_pit(world, _c7_free_spot(Vector2(300, 330), Vector2(70, 60)))
 	pit.state = pit.State.SAWING
@@ -12888,11 +12907,12 @@ func _c27_lumberjack_swap(world: Node, friend, player) -> void:
 	var durs: Array = box.durabilities(&"axe")
 	var held_dur: int = ToolWear.norm(&"axe", ai.tools.hands.durability) if ai.tools.held == &"axe" else -1
 	durs.sort()
-	var count_ok: bool = durs.size() + (1 if ai.tools.held == &"axe" else 0) == 2
+	var count_ok: bool = durs.size() + _c30_loose(&"axe").size() + (1 if ai.tools.held == &"axe" else 0) == 2
 	var worn_kept: bool = durs.has(18)
 	_q("T3", "an axe that reaches 15%% is finished for the strike, goes back to the box ('%s', said %s, felled %s) and he fetches the better one: tree delimbed and the log stored %s, worn axe still in the box at %s, two axes in all %s (held %d)" % [text, said_once, stood, finished, str(durs), count_ok, held_dur], back and said_once and text == "Axe needs repair" and stood and finished and worn_kept and count_ok)
 	_q("T13a", "the Lumberjack with wear: swapped the worn axe for the new one without losing either (%s axes, durabilities %s, held %d)" % [2, str(durs), held_dur], finished and count_ok and worn_kept)
 	_c8_clean(friend, [box, st, tree])
+	await _c52_sweep(&"axe")
 	await get_tree().process_frame
 
 # ---- T4: only worn tools left: it stays in the box (never lost, never duplicated), he says "No usable axe" once and waits
@@ -14399,15 +14419,20 @@ func _c29_quarryman(world: Node, friend, player, colony: Node) -> void:
 			stage[0] = 2
 		if friend.orders.tasks.is_empty() and stage[0] == 0 and log["drag"]:
 			stage[0] = 1
-	var pickaxe_back: bool = box.count_of(&"pickaxe") == 1 and ai.tools.held == &"" and ai.hands.is_empty()
+	# (the last stone's drag leaves it on the ground: one pickaxe in all, lying or in the box)
+	var lying_picks: Array = _c30_loose(&"pickaxe")
+	var pickaxe_back: bool = box.count_of(&"pickaxe") + lying_picks.size() == 1 and ai.tools.held == &"" and ai.hands.is_empty()
 	var box_dur: int = 0
 	for e in box.contents:
 		if e["kind"] == &"pickaxe":
 			box_dur = ToolWear.norm(&"pickaxe", int(e["dur"]))
+	for lp in lying_picks:
+		box_dur = ToolWear.norm(&"pickaxe", int(lp.durability))
 	var gone: bool = not is_instance_valid(boulder) or boulder.is_queued_for_deletion()
 	var in_bp: int = int(bp.materials_ready.get("large_stone", 0))
-	_q("V9", "Quarry designation: boulder marked by a box %s ('%s'), a click unmarks and marks it again %s, a task in the Orders panel %s; the Quarryman (no role): pickaxe from the box %s, put back before he drags %s, dragged %s, fetched again for the next charge %s, jobs %s, held things at once > 1: %d; all 3 charges quarried (boulder gone %s), %d stones in the blueprint, pickaxe back in the box %s at %d of 150 (9 swings), task finished %s, marks the sweep had to remove: %d" % [marked, text_ok, unmarked, panel_has, log["pick_first"], log["back_before_drag"], log["drag"], log["pick_again"], str(log["texts"]), log["violations"], gone, in_bp, pickaxe_back, box_dur, friend.orders.task_of(&"quarry").is_empty(), dm.swept_total - swept0], marked and unmarked and panel_has and log["pick_first"] and log["back_before_drag"] and log["drag"] and log["pick_again"] and log["violations"] == 0 and gone and in_bp == 3 and pickaxe_back and box_dur == 150 - 3 * ToolWear.quarry_wear() and friend.orders.task_of(&"quarry").is_empty() and dm.swept_total == swept0 and log["texts"].has("Quarrying a boulder") and log["texts"].has("Hauling a large stone"))
+	_q("V9", "Quarry designation: boulder marked by a box %s ('%s'), a click unmarks and marks it again %s, a task in the Orders panel %s; the Quarryman (no role): pickaxe from the box %s, put back before he drags %s, dragged %s, fetched again for the next charge %s, jobs %s, held things at once > 1: %d; all 3 charges quarried (boulder gone %s), %d stones in the blueprint, one pickaxe still (lying or boxed) %s at %d of 150 (9 swings), task finished %s, marks the sweep had to remove: %d" % [marked, text_ok, unmarked, panel_has, log["pick_first"], log["back_before_drag"], log["drag"], log["pick_again"], str(log["texts"]), log["violations"], gone, in_bp, pickaxe_back, box_dur, friend.orders.task_of(&"quarry").is_empty(), dm.swept_total - swept0], marked and unmarked and panel_has and log["pick_first"] and log["back_before_drag"] and log["drag"] and log["pick_again"] and log["violations"] == 0 and gone and in_bp == 3 and pickaxe_back and box_dur == 150 - 3 * ToolWear.quarry_wear() and friend.orders.task_of(&"quarry").is_empty() and dm.swept_total == swept0 and log["texts"].has("Quarrying a boulder") and log["texts"].has("Hauling a large stone"))
 	_c8_clean(friend, [box])
+	await _c52_sweep(&"pickaxe")
 	# 3. "Anyone": the mark goes to the shared list; a free colonist takes it; with a Storage the stone goes to the yard
 	var bp_gone: Array = [bp]
 	_c29_drop_bp(bp_gone)
@@ -14441,8 +14466,9 @@ func _c29_quarryman(world: Node, friend, player, colony: Node) -> void:
 				stone_in_yard[0] = s
 		return stone_in_yard[0] != null and not ai.dragger.is_dragging(), 150.0)
 	var near_st: bool = stone_in_yard[0] != null and stone_in_yard[0].global_position.distance_to(st.global_position) < 100.0
-	_q("V9b", "'Anyone' quarry mark (shared list %s): a free colonist quarried it, dragged it %s and it stands in the Storage's yard %s (near the Storage %s); pickaxe back in the box %s" % [shared_ok, y_seen["dragged"], stone_in_yard[0] != null, near_st, box2.count_of(&"pickaxe") == 1], shared_ok and y_seen["dragged"] and stone_in_yard[0] != null and near_st and box2.count_of(&"pickaxe") == 1)
+	_q("V9b", "'Anyone' quarry mark (shared list %s): a free colonist quarried it, dragged it %s and it stands in the Storage's yard %s (near the Storage %s); the one pickaxe still there (lying where he set it down, or boxed) %s" % [shared_ok, y_seen["dragged"], stone_in_yard[0] != null, near_st, box2.count_of(&"pickaxe") + _c30_loose(&"pickaxe").size() == 1], shared_ok and y_seen["dragged"] and stone_in_yard[0] != null and near_st and box2.count_of(&"pickaxe") + _c30_loose(&"pickaxe").size() == 1)
 	_c8_clean(friend, [box2])
+	await _c52_sweep(&"pickaxe")
 	if anyone != null:
 		anyone.orders.tasks.clear()
 	_c29_drop_bp([st, boulder2])
@@ -14768,13 +14794,14 @@ func _c30_stone(world: Node, player) -> void:
 	player.hands.durability = 77
 	var msg2: String = _c30_press_e(player, "drag_stone", stone2)
 	await get_tree().process_frame
+	var lying2: Array = _c30_loose(&"pickaxe")
 	var in_box: bool = false
 	for e in near_box.contents:
-		if e["kind"] == &"pickaxe" and int(e["dur"]) == 77:
+		if e["kind"] == &"pickaxe":
 			in_box = true
-	var put_away: bool = msg2 == "Pickaxe put away" and in_box and player.dragging_stone() and _c30_loose(&"pickaxe").is_empty()
-	_q("W1", "pickaxe in hand, E at a large stone: the toolbox far away (%d px): '%s', the pickaxe lies %.0f px beside me on free ground, not on a door or the boardwalk %s, the stone is dragged %s; picked up again '%s' with its 77 %s; the toolbox 100 px away: '%s', the pickaxe is in the box %s and the stone dragged" % [400, msg, dist_beside, spot_ok, set_down, again, again_ok, msg2, in_box], set_down and spot_ok and again == "" and again_ok and put_away)
-	_q("W3", "the pickaxe is neither lost nor duplicated (%d in the world before, %d after each press) and keeps its durability: lying %s, in the box %s, picked up again %s" % [total0, total1, dur_kept, in_box, again_ok], total1 == total0 + 1 and count_ok and dur_kept and in_box and again_ok and _c30_tool_count(&"pickaxe", player) == total0 + 1)
+	var near_ok: bool = msg2 == "Set down the pickaxe" and not in_box and player.dragging_stone() and lying2.size() == 1 and int(lying2[0].durability) == 77
+	_q("W1", "pickaxe in hand, E at a large stone: the toolbox far away (%d px): '%s', the pickaxe lies %.0f px beside me on free ground, not on a door or the boardwalk %s, the stone is dragged %s; picked up again '%s' with its 77 %s; the toolbox 100 px away: '%s', still on the ground and the box untouched %s" % [400, msg, dist_beside, spot_ok, set_down, again, again_ok, msg2, near_ok], set_down and spot_ok and again == "" and again_ok and near_ok)
+	_q("W3", "the pickaxe is neither lost nor duplicated (%d in the world before, %d after each press) and keeps its durability: lying %s then %s, picked up again %s" % [total0, total1, dur_kept, near_ok, again_ok], total1 == total0 + 1 and count_ok and dur_kept and near_ok and again_ok and _c30_tool_count(&"pickaxe", player) == total0 + 1)
 	player.drop_log()
 	player.hands.clear()
 	for n in [far_box, near_box, stone, stone2]:
@@ -14808,7 +14835,10 @@ func _c30_log(world: Node, player) -> void:
 	var down: bool = msg == "Set down the axe" and player.dragging_log() and player.held_tool == &"" and axes.size() == 1 and int(axes[0].durability) == 55
 	var count_ok: bool = _c30_tool_count(&"axe", player) == total1
 	player.drop_log()
-	# the toolbox near: "Axe put away"
+	for a in _c30_loose(&"axe"):
+		a.remove_from_group("axes")
+		a.queue_free()
+	# the toolbox near: a log is heavy, the axe is still set down
 	var tree2 = await _c7_log_tree(world, _c7_free_spot(Vector2(460, 330), Vector2(70, 70)))
 	var near_box = _c8_box(world, Vector2(300, 400), [[&"hammer", 0]])
 	near_box.position = tree2.log_node().global_position + Vector2(90, 20)
@@ -14821,9 +14851,14 @@ func _c30_log(world: Node, player) -> void:
 	await _c7_wait(func() -> bool: return player.dragger.is_dragging(), 6.0)
 	var in_box: bool = false
 	for e in near_box.contents:
-		if e["kind"] == &"axe" and int(e["dur"]) == 41:
+		if e["kind"] == &"axe":
 			in_box = true
-	_q("W2", "axe in hand, E at a log: the toolbox far: '%s' (the axe lies there with its 55 %s, dragging the log %s); the toolbox 90 px away: '%s' (the axe is in the box with its 41 %s, dragging the log %s)" % [msg, down, player.dragging_log(), msg2, in_box, player.dragger.is_dragging()], down and count_ok and msg2 == "Axe put away" and in_box and player.dragging_log())
+	var lying: Array = _c30_loose(&"axe")
+	var near_down: bool = msg2 == "Set down the axe" and not in_box and lying.size() == 1 and int(lying[0].durability) == 41
+	_q("W2", "axe in hand, E at a log: the toolbox far: '%s' (the axe lies there with its 55 %s, dragging the log %s); the toolbox 90 px away: '%s' (on the ground with its 41, the box untouched %s, dragging the log %s)" % [msg, down, player.dragging_log(), msg2, near_down, player.dragger.is_dragging()], down and count_ok and near_down and player.dragging_log())
+	for a in _c30_loose(&"axe"):
+		a.remove_from_group("axes")
+		a.queue_free()
 	# every other pickup path, a hoe in the hands: an item, a loose hammer, a bundle, a plank pile, the saw blade, the dough board
 	player.drop_log()
 	player.hands.clear()
@@ -14852,7 +14887,7 @@ func _c30_log(world: Node, player) -> void:
 			if e["kind"] == &"hoe" and int(e["dur"]) == 99:
 				hoe_in_box = true
 		var hoe_down: bool = _c30_loose(&"hoe").size() == 1 and int(_c30_loose(&"hoe")[0].durability) == 99
-		var ok_one: bool = (hoe_in_box or hoe_down) and player.held_tool != &"hoe" and _c30_tool_count(&"hoe", player) == total_before
+		var ok_one: bool = hoe_down and not hoe_in_box and player.held_tool != &"hoe" and _c30_tool_count(&"hoe", player) == total_before
 		all_ok = all_ok and ok_one
 		results.append("%s: '%s' %s" % [chk[0], m, ok_one])
 		# cleanup
@@ -14911,7 +14946,7 @@ func _c30_hands_full(world: Node, player) -> void:
 	lines.append("bucket at a log: '%s'" % ml)
 	ok = ok and (ml == "Hands full" or ml == "NOT OFFERED") and player.held_tool == &"bucket" and not player.dragger.is_dragging()
 	player.hands.clear()
-	# the toolbox carry (two persons): a tool in the hands goes into the box first, a non-tool is refused
+	# the toolbox carry (two persons): a tool in the hands is set down first, a non-tool is refused
 	var friend = get_tree().get_first_node_in_group("colonists")
 	var box = _c17_box(world, Vector2(300, 440), [[&"hammer", 0]])
 	await get_tree().process_frame
@@ -14929,12 +14964,13 @@ func _c30_hands_full(world: Node, player) -> void:
 	player.debug_hold(&"pickaxe")
 	player.hands.durability = 66
 	var started: String = box.start_carry()
-	var pick_in_box: bool = false
-	for e in box.contents:
-		if e["kind"] == &"pickaxe" and int(e["dur"]) == 66:
-			pick_in_box = true
-	lines.append("toolbox carry: with a pickaxe '%s' (in the box %s, carrying %s), with a bucket '%s'" % [started if started != "" else "started", pick_in_box, box.carrier != null, why_bucket])
-	ok = ok and started == "" and pick_in_box and box.carrier != null and why_bucket == "Put down what you are holding first." and why_tool == ""
+	var set_beside: Array = _c30_loose(&"pickaxe").filter(func(n) -> bool: return int(n.durability) == 66)
+	var pick_down: bool = set_beside.size() == 1
+	lines.append("toolbox carry: with a pickaxe '%s' (set on the ground %s, carrying %s), with a bucket '%s'" % [started if started != "" else "started", pick_down, box.carrier != null, why_bucket])
+	ok = ok and started == "" and pick_down and box.carrier != null and why_bucket == "Put down what you are holding first." and why_tool == ""
+	for n in set_beside:
+		n.remove_from_group("ground_items")
+		n.queue_free()
 	if box.carrier != null and is_instance_valid(box.carrier):
 		box.carrier.queue_free()
 		box.carrier = null
@@ -15279,7 +15315,7 @@ func _self_check_world31() -> void:
 
 # ---- M1
 func _c31_entrance_site(world: Node, player) -> void:
-	var cell: Vector2i = WaterMap.mine_entrance_cell
+	var cell: Vector2i = world.fixed_mine_cell
 	var e = _c31_entrance()
 	var lands: bool = true
 	for dx in 2:
@@ -15311,9 +15347,9 @@ func _c31_entrance_site(world: Node, player) -> void:
 	var seeds_ok: bool = true
 	for sd in [3, 5, 7, 23]:
 		var r: Dictionary = IslandGen.build_island(sd, {"protect": WaterMap.island_protect})
-		seeds.append("%d: %s" % [sd, str(r["mine_entrance"])])
-		seeds_ok = seeds_ok and r["mine_entrance"].x > -9000
-	_q("M1", "the mine entrance (2 cells wide) is at cell %s (px %s), on land %s, %.1f cells from the house, %.1f from the nearest boulder, %.1f from the creek, %d cells from the sea, the doorway's front reachable on foot %s; the same seed gives the same cell %s (%s), other seeds %s" % [str(cell), str(e.position), lands, dist, boulder_min, creek_min, sea_min, reach_ok, a["mine_entrance"] == b2["mine_entrance"] and a["mine_entrance"] == cell, str(a["mine_entrance"]), str(seeds)], cell.x > -9000 and lands and dist >= 6.0 and dist <= 30.0 and boulder_min >= 1.0 and sea_min >= 2 and reach_ok and a["mine_entrance"] == b2["mine_entrance"] and a["mine_entrance"] == cell and seeds_ok)
+		seeds.append("%d: %s" % [sd, str(r["mounds"])])
+		seeds_ok = seeds_ok and r["mounds"].size() >= 2
+	_q("M1", "the mine entrance (2 cells wide) is at cell %s (px %s), on land %s, %.1f cells from the house, %.1f from the nearest boulder, %.1f from the creek, %d cells from the sea, the doorway's front reachable on foot %s; the same seed gives the same cell %s (%s), other seeds %s" % [str(cell), str(e.position), lands, dist, boulder_min, creek_min, sea_min, reach_ok, a["mounds"] == b2["mounds"] and a["mounds"][0] == cell, str(a["mounds"][0]), str(seeds)], cell.x > -9000 and lands and dist >= 6.0 and dist <= 30.0 and boulder_min >= 1.0 and sea_min >= 2 and reach_ok and a["mounds"] == b2["mounds"] and a["mounds"][0] == cell and seeds_ok)
 
 # ---- M2
 func _c31_transition(world: Node, player) -> void:
@@ -15451,9 +15487,11 @@ func _c31_layout() -> void:
 			floors += 1
 		elif v == MineGen.ROCK:
 			rock += 1
-	var again: Dictionary = MineGen.build_mine(WaterMap.island_seed, {})
+	# (the mine's seed is made from the island seed and the mound's cell: the entrance has it)
+	var mine_seed: int = int(_c31_entrance().mine_seed)
+	var again: Dictionary = MineGen.build_mine(mine_seed, {})
 	var same: bool = again["cells"] == cells and again["ore"] == lay["ore"]
-	var other: Dictionary = MineGen.build_mine(WaterMap.island_seed + 1, {})
+	var other: Dictionary = MineGen.build_mine(mine_seed + 1, {})
 	var differs: bool = other["cells"] != cells
 	_q("M4", "the mine is %d x %d cells: the starting chamber 3 x 3 floor at %s %s, the 2-cell corridor to the entrance %s (joined %s), the whole border is bedrock %s, %d floor cells and %d rock cells (almost all rock); the same seed gives the same map %s, another seed another map %s; the report: %s" % [cols, rows, str(chamber), chamber_ok, corridor_ok, joined, border_ok, floors, rock, same, differs, lay["report"]], cols == 48 and rows == 32 and chamber_ok and corridor_ok and joined and border_ok and floors == 11 and rock > cols * rows * 8 / 10 and same and differs)
 
@@ -17253,7 +17291,12 @@ func _c35_colonist(world: Node, friend, player) -> void:
 			durs.append(ToolWear.norm(&"pickaxe", int(e["dur"])))
 	durs.sort()
 	var gone: bool = not is_instance_valid(boulder) or boulder.is_queued_for_deletion() or boulder.charges <= 0
-	_q("Z10", "a colonist on the Quarry task: picked the pickaxes at %s (the 20-unit one was never taken while a 150 one was there %s), put it back before he dragged %s, never two things in hand (%d violations), both charges quarried %s; the box ends with pickaxes at %s (a charge costs %d each)" % [str(picked), not picked.has(20), back_before_drag, violations, gone, str(durs), ToolWear.quarry_wear()], not picked.is_empty() and not picked.has(20) and picked[0] == 150 and back_before_drag and dragged and violations == 0 and gone and durs == [20, 150 - 2 * ToolWear.quarry_wear()])
+	# (the used one lies where he set it down to drag the last stone)
+	for lp in _c30_loose(&"pickaxe"):
+		durs.append(ToolWear.norm(&"pickaxe", int(lp.durability)))
+	durs.sort()
+	_q("Z10", "a colonist on the Quarry task: picked the pickaxes at %s (the 20-unit one was never taken while a 150 one was there %s), had it out of his hands before he dragged %s, never two things in hand (%d violations), both charges quarried %s; the pickaxes end at %s (a charge costs %d each)" % [str(picked), not picked.has(20), back_before_drag, violations, gone, str(durs), ToolWear.quarry_wear()], not picked.is_empty() and not picked.has(20) and picked[0] == 150 and back_before_drag and dragged and violations == 0 and gone and durs == [20, 150 - 2 * ToolWear.quarry_wear()])
+	await _c52_sweep(&"pickaxe")
 	_c8_clean(friend, [box])
 	ai.release_all(true)
 	friend.orders.clear_work()
@@ -21609,7 +21652,8 @@ func _self_check_world42() -> void:
 	var all_ok: bool = true
 	var rows: PackedStringArray = []
 	for t in load("res://scripts/colonist_orders.gd").TASK_TYPES:
-		if t == &"dig":
+		# (dig is tested by itself; the mine order needs a hillside and no mine: world 46)
+		if t == &"dig" or t == &"mine":
 			continue
 		colony.selected = friend
 		panel.open_for(friend)
@@ -21936,7 +21980,8 @@ func _c43_others(world: Node, player, friend, colony: Node, dm) -> void:
 	var all_ok: bool = true
 	var panel = friend.orders_panel
 	for t in load("res://scripts/colonist_orders.gd").TASK_TYPES:
-		if t == &"dig":
+		# (dig is tested by itself; the mine order needs a hillside and no mine: world 46)
+		if t == &"dig" or t == &"mine":
 			continue
 		friend.orders.tasks.clear()
 		panel.open_for(friend)
@@ -21964,3 +22009,5481 @@ func _c43_others(world: Node, player, friend, colony: Node, dm) -> void:
 	print("NOTE Y10 farm button (same gap as Dig had): %s" % farm_note)
 	_q("Y10", "the other one-off buttons start at once and still make their tasks: %s" % ", ".join(rows), all_ok)
 	friend.orders.tasks.clear()
+
+
+# ======================================================================================================================================================================
+# WORLD 44: the VOYAGE at the start of a game (voyage.gd, landing_sites.gd, GameStart.intro_preview / landing_site / vessel_state, shell.gd). It replaces the landing choice of part 1 (landing_intro.gd) and the
+# opening of part 2. V1 the generated island always has three valid landing sites, one with fresh water and one with rocky mounds in range, trees at each (seeds 1 to 50); V2 the ship cannot enter
+# land or get stuck; V3 the anchor rules and their reasons; V4 the rowboat is 40% of the ship's speed; V5 boarding and 'Get off' put the player on free ground (and its refusals give reasons); V6 the
+# friend steps ashore beside the player; V7 the clock and the ship schedule start only after the first landing; V8 the beached rowboat can be boarded again and rowed back, the ship sails again, one
+# vessel at a time, the hint once; V11 Esc opens the pause menu in every phase; V12 BB_FIXED_START skips the voyage; V13 the facts panel; V14 the real world at several sites. (V9 and V10, the pier
+# and the ship docking at it, are in world 45.) This world makes other worlds (it is the last one of the chain: it leaves the WaterMap of the last of them behind). ONLY44=<letters a-f>.
+# ======================================================================================================================================================================
+
+const _Z_SCENE: String = "res://scenes/lumberjack_test.tscn"
+
+# A preview world (the island and its trees only) for a first seed, added to the root.
+func _c44_preview(first_seed: int) -> Node:
+	var w: Node = (load(_Z_SCENE) as PackedScene).instantiate()
+	w.intro_preview = true
+	w.island_seed = first_seed
+	get_tree().root.add_child(w)
+	return w
+
+func _c44_free(w: Node) -> void:
+	if is_instance_valid(w):
+		if w.get_parent() != null:
+			w.get_parent().remove_child(w)
+		w.queue_free()
+
+# The real world at a site, as the Shell makes it (the landing site and the vessel state of the voyage).
+func _c44_landed(site: Dictionary, seed_value: int, trees: Array, state: Dictionary = {}) -> Node:
+	var w: Node = (load(_Z_SCENE) as PackedScene).instantiate()
+	w.island_seed = seed_value
+	w.landing_site = site
+	w.vessel_state = state
+	w.tree_points_override = trees
+	get_tree().root.add_child(w)
+	return w
+
+func _c44_voyage_in(w: Node) -> Voyage:
+	var v := Voyage.new()
+	w.add_child(v)
+	return v
+
+func _self_check_world44() -> void:
+	var only: String = OS.get_environment("ONLY44")
+	if only == "" or only.contains("a"):
+		await _c44_islands()
+	if only == "" or only.contains("b"):
+		await _c44_ship()
+		await _c44_anchor()
+		await _c44_speed()
+	if only == "" or only.contains("c"):
+		await _c44_facts()
+	if only == "" or only.contains("d"):
+		await _c44_flow()
+	if only == "" or only.contains("e"):
+		await _c44_shell()
+	if only == "" or only.contains("f"):
+		await _c44_landing()
+
+# ---- V1: seeds 1 to 50
+func _c44_islands() -> void:
+	var failures: PackedStringArray = []
+	var attempts_total: int = 0
+	var worst: int = 0
+	for s in range(1, 51):
+		var w: Node = _c44_preview(s)
+		var sites: Array = w.intro_sites
+		var verdict: Dictionary = LandingSites.check(sites)
+		var distinct: Array = LandingSites.distinct(sites)
+		var water: bool = false
+		var hills: bool = false
+		var trees_ok: bool = not distinct.is_empty()
+		for site in distinct:
+			water = water or LandingSites.fresh_water_distance(site["cell"]) <= 15.0
+			hills = hills or LandingSites.hills_distance(site["cell"]) <= 20.0
+			trees_ok = trees_ok and LandingSites.tree_count_near(site, w.intro_trees, 12.0) >= 1
+		attempts_total += w.intro_attempts
+		worst = maxi(worst, w.intro_attempts)
+		if distinct.size() < 3 or not water or not hills or not trees_ok or not bool(verdict["ok"]) or WaterMap.island_seed != w.island_seed or w.island_seed < s:
+			failures.append("seed %d -> %d: %d sites, water %s, mounds %s, trees %s" % [s, w.island_seed, distinct.size(), water, hills, trees_ok])
+		_c44_free(w)
+		await get_tree().process_frame
+	var a: Node = _c44_preview(7)
+	var again: Node = _c44_preview(7)
+	var same: bool = a.island_seed == again.island_seed and a.intro_sites.size() == again.intro_sites.size() and a.intro_trees == again.intro_trees
+	_c44_free(a)
+	_c44_free(again)
+	await get_tree().process_frame
+	_q("V1", "50 first seeds (1 to 50) each gave an island with at least 3 landing sites, one with fresh water within 15 cells, one with rocky mounds within 20 cells and trees at every one (failures: %s); the search went on to a later seed %d times (%.1f attempts on average, at most %d); the same first seed gives the same island %s" % [str(failures), attempts_total - 50, float(attempts_total) / 50.0, worst, same], failures.is_empty() and same)
+
+# ---- V2: the ship cannot enter land or get stuck
+func _c44_ship() -> void:
+	var w: Node = _c44_preview(11)
+	var v: Voyage = _c44_voyage_in(w)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var ship: Voyage.Craft = v.ship
+	var loop: PackedVector2Array = Voyage.make_loop()
+	var loop_ok: bool = Voyage.loop_is_water(loop)
+	var start_clear: bool = ship.is_clear(ship.pos) and v.mode == Voyage.Mode.SAILING and v.first_landing
+	var centre: Vector2 = Voyage.island_centre()
+	var out_of_water: int = 0
+	var steps: int = 0
+	var unsnapped: int = 0
+	# 16 directions from 16 places on the way round: never a position that is not open sea, always whole pixels
+	for k in 16:
+		ship.place(loop[(k * 22) % loop.size()])
+		v.test_dir = Vector2.from_angle(TAU * float(k) / 16.0)
+		for i in 200:
+			v._process(0.05)
+			steps += 1
+			if not ship.is_clear(ship.pos):
+				out_of_water += 1
+			if ship.position != ship.pos.round() or ship.position != ship.position.round():
+				unsnapped += 1
+	# driven straight at the island it stops at the coast (gently, on the water) and can always turn away again
+	var stuck: int = 0
+	var stopped_at: PackedStringArray = []
+	for k in 8:
+		ship.place(loop[(k * 45) % loop.size()])
+		var dir: Vector2 = (centre - ship.pos).normalized()
+		v.test_dir = dir
+		for i in 300:
+			v._process(0.05)
+		var rest_at: Vector2 = ship.pos
+		v.test_dir = -dir
+		for i in 60:
+			v._process(0.05)
+		var moved: float = ship.pos.distance_to(rest_at)
+		if moved < 40.0 or not ship.is_clear(ship.pos):
+			stuck += 1
+		stopped_at.append("%.0f" % moved)
+	# a ship put on land (or off the map) is moved to open water at once; one on the way is not
+	ship.place(centre)
+	v.test_dir = Vector2.ZERO
+	v._process(0.05)
+	var rescued: bool = ship.is_clear(ship.pos)
+	ship.place(Vector2(WaterMap.origin) * 32.0 + Vector2(2.0, 2.0))
+	v._process(0.05)
+	var edge_rescued: bool = ship.is_clear(ship.pos)
+	# facing: east when it sails east, west when it sails west (the picture faces west)
+	ship.place(loop[0])
+	v.test_dir = Vector2(1.0, 0.0)
+	for i in 12:
+		v._process(0.05)
+	var east_ok: bool = ship.east and ship.scale.x == -1.0
+	v.test_dir = Vector2(-1.0, 0.0)
+	for i in 30:
+		v._process(0.05)
+	var west_ok: bool = not ship.east and ship.scale.x == 1.0
+	_q("V2", "the ship: %d steps from 16 places in 16 directions, %d outside open sea, %d not on whole pixels; the loop of %d points is all sea %s, the start is clear %s; driven at the island from 8 places it stopped at the coast and could turn away every time (stuck %d, it backed off by %s px); put on land it is moved to open water %s, off the map %s; faces east / west %s / %s" % [steps, out_of_water, unsnapped, loop.size(), loop_ok, start_clear, stuck, ", ".join(stopped_at), rescued, edge_rescued, east_ok, west_ok], out_of_water == 0 and unsnapped == 0 and loop_ok and start_clear and stuck == 0 and rescued and edge_rescued and east_ok and west_ok)
+	v.test_dir = Vector2.INF
+	_c44_free(w)
+
+# ---- V3: the anchor rules
+func _c44_anchor() -> void:
+	var w: Node = _c44_preview(11)
+	var v: Voyage = _c44_voyage_in(w)
+	await get_tree().process_frame
+	var ship: Voyage.Craft = v.ship
+	var counts: Dictionary = {"close": 0, "far": 0, "ok": 0}
+	var wrong: PackedStringArray = []
+	var o: Vector2i = WaterMap.origin
+	var y: float = float(o.y) * 32.0 + 48.0
+	var checked: int = 0
+	while y < float(o.y + WaterMap.rows) * 32.0 - 48.0:
+		var x: float = float(o.x) * 32.0 + 64.0
+		while x < float(o.x + WaterMap.cols) * 32.0 - 64.0:
+			var p := Vector2(x, y)
+			if Voyage.footprint_clear(p, 44.0, 12.0, 2.0):
+				ship.place(p)
+				checked += 1
+				# (expected, worked out here from the plain rules)
+				var land_min: float = INF
+				for cy in range(-6, 7):
+					for cx in range(-6, 7):
+						var c: Vector2i = WaterMap.tile_of(p) + Vector2i(cx, cy)
+						if not WaterMap.is_ocean(c):
+							var q := Vector2(clampf(p.x, float(c.x) * 32.0, float(c.x + 1) * 32.0), clampf(p.y, float(c.y) * 32.0, float(c.y + 1) * 32.0))
+							land_min = minf(land_min, p.distance_to(q))
+				var near: Dictionary = LandingSites.nearest(v.sites, p)
+				var site_d: float = p.distance_to(near["point"]) / 32.0 if not near.is_empty() else 0.0
+				var expect: String = "ok"
+				if land_min / 32.0 < 3.0:
+					expect = "close"
+				elif site_d > 12.0:
+					expect = "far"
+				var r: Dictionary = v.anchor_check()
+				var got: String = "ok"
+				if not bool(r["ok"]):
+					got = "close" if String(r["text"]) == Voyage.TEXT_TOO_CLOSE else ("far" if String(r["text"]) == Voyage.TEXT_TOO_FAR else "?")
+				counts[expect] = int(counts[expect]) + 1
+				if got != expect and wrong.size() < 5:
+					wrong.append("%s: %s but %s" % [str(p), expect, got])
+			x += 40.0
+		y += 40.0
+	# the drop itself: refused with the reason on the status line, allowed where it is right; the ship stays where it is anchored and the anchor can be lifted again
+	var refused_close: bool = false
+	var refused_far: bool = false
+	var dropped: bool = false
+	var held: bool = false
+	var lifted: bool = false
+	var reason_close: String = ""
+	var reason_far: String = ""
+	var spots: Dictionary = {}
+	var yy: float = float(o.y) * 32.0 + 48.0
+	while yy < float(o.y + WaterMap.rows) * 32.0 - 48.0 and spots.size() < 3:
+		var xx: float = float(o.x) * 32.0 + 64.0
+		while xx < float(o.x + WaterMap.cols) * 32.0 - 64.0 and spots.size() < 3:
+			var p2 := Vector2(xx, yy)
+			if Voyage.footprint_clear(p2, 44.0, 12.0, 2.0):
+				ship.place(p2)
+				var r2: Dictionary = v.anchor_check()
+				var key: String = "ok" if bool(r2["ok"]) else ("close" if String(r2["text"]) == Voyage.TEXT_TOO_CLOSE else "far")
+				if not spots.has(key):
+					spots[key] = p2
+			xx += 24.0
+		yy += 24.0
+	if spots.has("close"):
+		ship.place(spots["close"])
+		v.mode = Voyage.Mode.SAILING
+		refused_close = not v.drop_anchor() and v.mode == Voyage.Mode.SAILING
+		reason_close = v.status_text
+	if spots.has("far"):
+		ship.place(spots["far"])
+		refused_far = not v.drop_anchor() and v.mode == Voyage.Mode.SAILING
+		reason_far = v.status_text
+	if spots.has("ok"):
+		ship.place(spots["ok"])
+		dropped = v.drop_anchor() and v.mode == Voyage.Mode.ABOARD
+		v.test_dir = Vector2(1.0, 0.0)
+		var at: Vector2 = ship.pos
+		for i in 40:
+			v._process(0.05)
+		held = ship.pos == at and v.boat.visible and v.boat.texture_path == Voyage.BOAT_EMPTY_TEXTURE
+		lifted = v.lift_anchor() and v.mode == Voyage.Mode.SAILING
+		for i in 20:
+			v._process(0.05)
+		lifted = lifted and ship.pos != at
+	_q("V3", "the anchor rules at %d places across the sea (%d too close to land, %d too far from a site, %d fine): the answer matched the rules every time (wrong: %s); 'Drop anchor' refused too close '%s' %s and too far '%s' %s, allowed where it is right %s, the ship stayed put at anchor with the rowboat alongside %s and sails again after 'Lift anchor' %s" % [checked, counts["close"], counts["far"], counts["ok"], str(wrong), reason_close, refused_close, reason_far, refused_far, dropped, held, lifted], checked > 100 and int(counts["close"]) > 0 and int(counts["far"]) > 0 and int(counts["ok"]) > 0 and wrong.is_empty() and refused_close and reason_close == Voyage.TEXT_TOO_CLOSE and refused_far and reason_far == Voyage.TEXT_TOO_FAR and dropped and held and lifted)
+	v.test_dir = Vector2.INF
+	_c44_free(w)
+
+# ---- V4: the rowboat is 40% of the ship's speed
+func _c44_speed() -> void:
+	var w: Node = _c44_preview(11)
+	var v: Voyage = _c44_voyage_in(w)
+	await get_tree().process_frame
+	var loop: PackedVector2Array = Voyage.make_loop()
+	var best_dir: Vector2 = Vector2.RIGHT
+	var best_at: Vector2 = loop[0]
+	var best_run: int = -1
+	for k in loop.size() / 10:
+		var from: Vector2 = loop[k * 10]
+		for d in 8:
+			var dir: Vector2 = Vector2.from_angle(TAU * float(d) / 8.0)
+			var run: int = 0
+			while run < 40 and Voyage.footprint_clear(from + dir * float(run) * 4.0, 44.0, 12.0, 2.0):
+				run += 1
+			if run > best_run:
+				best_run = run
+				best_dir = dir
+				best_at = from
+	var ship: Voyage.Craft = v.ship
+	var boat: Voyage.Craft = v.boat
+	ship.place(best_at)
+	v.mode = Voyage.Mode.SAILING
+	v.test_dir = best_dir
+	var ship_max: float = 0.0
+	for i in 22:
+		v._process(0.05)
+		ship_max = maxf(ship_max, ship.vel.length())
+	var ship_ran: float = ship.pos.distance_to(best_at)
+	v.test_dir = Vector2.ZERO
+	for i in 30:
+		v._process(0.05)
+	var ship_stopped: bool = ship.vel.length() < 1.0
+	boat.place(best_at)
+	v.mode = Voyage.Mode.ROWING
+	v.test_dir = best_dir
+	var boat_max: float = 0.0
+	for i in 22:
+		v._process(0.05)
+		boat_max = maxf(boat_max, boat.vel.length())
+	var boat_still: bool = ship.vel.length() < 1.0
+	var ratio: float = boat_max / maxf(0.001, ship_max)
+	_q("V4", "ROWBOAT_SPEED_FACTOR %.2f: the ship reached %.1f px/s, the rowboat %.1f px/s on the same stretch (ratio %.3f; the boat's top speed is the ship's x the factor %s); the ship speeds up and stops smoothly (it ran %.0f px, stopped %s); steering the boat leaves the ship alone %s" % [Voyage.ROWBOAT_SPEED_FACTOR, ship_max, boat_max, ratio, absf(boat.max_speed - ship.max_speed * Voyage.ROWBOAT_SPEED_FACTOR) < 0.001, ship_ran, ship_stopped, boat_still], absf(ratio - 0.4) < 0.01 and Voyage.ROWBOAT_SPEED_FACTOR == 0.4 and ship_max > 70.0 and ship_stopped and boat_still)
+	v.test_dir = Vector2.INF
+	_c44_free(w)
+
+# ---- V13: the facts panel (the words match the counts, made here with no help from LandingSites)
+func _c44_facts() -> void:
+	var w: Node = _c44_preview(11)
+	var v: Voyage = _c44_voyage_in(w)
+	await get_tree().process_frame
+	var mismatches: PackedStringArray = []
+	var checked: int = 0
+	var sites: Array = LandingSites.distinct(w.intro_sites)
+	for site in sites:
+		var f: Dictionary = LandingSites.facts(site, w.intro_trees)
+		var cell: Vector2i = site["cell"]
+		var centre: Vector2 = (Vector2(cell) + Vector2(0.5, 0.5)) * 32.0
+		var trees_n: int = 0
+		for p in w.intro_trees:
+			if p.distance_to(centre) <= 12.0 * 32.0 and not LandingSites.in_keep_out(site, p):
+				trees_n += 1
+		var fresh_min: float = INF
+		for c in WaterMap.creek_tiles:
+			fresh_min = minf(fresh_min, (Vector2(c) - Vector2(cell)).length())
+		var boulders_n: int = 0
+		for b in WaterMap.boulder_cells:
+			if (Vector2(b) - Vector2(cell)).length() <= 12.0:
+				boulders_n += 1
+		var hills_d: float = INF
+		var m_at: Vector2 = Vector2.ZERO
+		for mc in WaterMap.mound_cells:
+			var dd: float = (Vector2(mc) + Vector2(1.0, 0.5) - Vector2(cell) - Vector2(0.5, 0.5)).length()
+			if dd < hills_d:
+				hills_d = dd
+				m_at = Vector2(mc) + Vector2(1.0, 0.5)
+		var expect_trees: String = "Lots of trees" if trees_n >= 8 else ("Some trees" if trees_n >= 4 else ("A few trees" if trees_n >= 1 else "No trees nearby"))
+		var expect_fresh: String = "No fresh water nearby" if fresh_min > 12.0 else ("Fresh water close by" if fresh_min <= 6.0 else "Fresh water a short walk away")
+		var expect_hills: String = "No rocky mounds nearby" if hills_d > 12.0 else "Rocky mounds to the %s" % LandingSites.compass(Vector2(cell) + Vector2(0.5, 0.5), m_at)
+		var expect_boulders: String = "Many boulders" if boulders_n >= 3 else ("A few boulders" if boulders_n >= 1 else "No boulders")
+		var lines: Array[String] = LandingSites.facts_lines(f)
+		checked += 1
+		if int(f["trees"]) != trees_n or lines[0] != expect_trees or lines[1] != expect_fresh or lines[2] != expect_hills or lines[3] != expect_boulders:
+			mismatches.append("%s: trees %d/%d '%s' vs '%s', water '%s' vs '%s', mounds '%s' vs '%s', boulders '%s' vs '%s'" % [str(cell), int(f["trees"]), trees_n, lines[0], expect_trees, lines[1], expect_fresh, lines[2], expect_hills, lines[3], expect_boulders])
+	# what the panel shows is what the facts say for the nearest site, at several places on the water
+	var panel_bad: int = 0
+	var loop: PackedVector2Array = Voyage.make_loop()
+	for i in 5:
+		v.ship.place(loop[i * 70])
+		v._process(0.05)
+		v._refresh(true)
+		var expect_lines: Array[String] = LandingSites.facts_lines(LandingSites.facts(v.nearest_site, w.intro_trees))
+		if v.panel_lines() != expect_lines:
+			panel_bad += 1
+	var names_ok: bool = v.panel_lines().size() == 5 and String(v._site_label.text).begins_with("Nearest landing: the ")
+	_q("V13", "the words for %d sites match the counts made here (trees, fresh water, rocky mounds, boulders: %s mismatches); the panel shows exactly the facts of the nearest site at 5 places on the water (%d wrong), five lines and a named shore '%s' %s; the lines at the last one: %s" % [checked, str(mismatches), panel_bad, v._site_label.text, names_ok, str(v.panel_lines())], checked >= 3 and mismatches.is_empty() and panel_bad == 0 and names_ok)
+	_c44_free(w)
+
+# Steers the craft the player is in towards `target` until `done` says stop (or the time is up); returns the seconds it took.
+func _c44_steer(v: Voyage, target: Vector2, done: Callable, max_seconds: float = 60.0) -> float:
+	var t: float = 0.0
+	while t < max_seconds:
+		var craft: Voyage.Craft = v.vessel()
+		var d: Vector2 = target - craft.pos
+		v.test_dir = d.normalized() if d.length() > 3.0 else Vector2.ZERO
+		v._process(0.1)
+		t += 0.1
+		if done.call():
+			break
+	v.test_dir = Vector2.ZERO
+	return t
+
+# ---- V5, V6, V7, V8: the flow from the water to the shore, the friend, the clock and the way back
+func _c44_flow() -> void:
+	var GP = load("res://scripts/ground_placement.gd")
+	var w0: Node = _c44_preview(11)
+	var v: Voyage = _c44_voyage_in(w0)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var seed_value: int = w0.island_seed
+	var trees: Array = w0.intro_trees
+	var distinct: Array = LandingSites.distinct(w0.intro_sites)
+	var site: Dictionary = distinct[0]
+	for s in distinct:
+		if s["sea"] == Vector2i(0, -1) or s["sea"] == Vector2i(0, 1):
+			site = s
+			break
+	var sea: Vector2 = Vector2(site["sea"])
+	var shore_c: Vector2 = site["point"]
+	# (V7, in the preview: no clock, no colony, no ship schedule; the voyage runs without them)
+	var preview_idle: bool = w0.get_node_or_null("GameClock") == null and w0.get_node_or_null("Colony") == null and w0.get_node_or_null("ShipManager") == null and v.first_landing
+	var got: Array = []
+	v.landed.connect(func(s: Dictionary, st: Dictionary) -> void: got.append([s, st]))
+	# the ship is sailed to a good place off the site and anchored
+	v.ship.place(shore_c + sea * 6.0 * 32.0)
+	var anchored: bool = v.drop_anchor()
+	var tied: bool = v.boat.visible and v.boat_state == Voyage.Boat.STOWED
+	# 'Board rowboat' is the player's choice: nothing boards by itself
+	for i in 20:
+		v._process(0.1)
+	var waits: bool = v.mode == Voyage.Mode.ABOARD
+	var boarded: bool = v.board_rowboat()
+	var crew_art: bool = v.mode == Voyage.Mode.ROWING and v.boat.texture_path == Voyage.BOAT_LOADED_TEXTURE and v.boat.visible and v.boat_state == Voyage.Boat.AFLOAT
+	var at_ship: bool = v.boat.pos.distance_to(v.ship.pos) < 100.0
+	# refused in open water, with the reason
+	var open_reason: String = String(v.shore_check()["text"])
+	var shore_before: bool = bool(v.shore_check()["ok"])
+	v.get_off()
+	var refused_open: bool = got.is_empty() and v.status_text == Voyage.TEXT_NO_SHORE
+	# refused at the rocks: a rocky mound stood on the shore cell (made so here: no mound ever stands on a beach) and the boat beside it
+	v.boat.place(shore_c + sea * 20.0)
+	WaterMap.mound_cells.append(site["cell"])
+	var rocks_reason: String = String(v.shore_check()["text"])
+	WaterMap.mound_cells.erase(site["cell"])
+	var rocks_ok: bool = rocks_reason == Voyage.TEXT_ROCKS
+	# the rowing: the player rows from the ship to the shore in front of the site (the boat is slow)
+	v.boat.place(v.ship.pos + Vector2(70.0, 6.0))
+	var water_point: Vector2 = shore_c + sea * 14.0
+	var from_at: Vector2 = v.boat.pos
+	var t_row: float = _c44_steer(v, water_point, func() -> bool: return bool(v.shore_check()["ok"]), 80.0)
+	var rowed_ok: bool = bool(v.shore_check()["ok"])
+	var rowed_px: float = from_at.distance_to(v.boat.pos)
+	var chk: Dictionary = v.shore_check()
+	var free_spot: bool = chk.has("at") and GP.is_free(get_tree(), chk["at"], Vector2(14, 10), GP.MAP, null)
+	var shore_land: bool = chk.has("shore") and WaterMap.kind_at_tile(chk["shore"]) == WaterMap.LAND and not WaterMap.is_mound_cell(chk["shore"])
+	var site_ok: bool = chk.has("site") and not chk["site"].is_empty()
+	v.get_off()
+	var emitted: bool = got.size() == 1
+	var state: Dictionary = got[0][1] if emitted else {}
+	var chosen: Dictionary = got[0][0] if emitted else {}
+	var state_ok: bool = emitted and state.has("ship_pos") and state.has("boat_pos") and state.has("player_at") and state.has("sites") and Vector2(state["player_at"]).distance_to(chk["at"]) < 1.0
+	var near_site: bool = emitted and not chosen.is_empty() and Vector2(chosen["cell"] - site["cell"]).length() <= 6.0
+	var boat_empty: bool = v.boat.texture_path == Voyage.BOAT_EMPTY_TEXTURE and v.boat_state == Voyage.Boat.BEACHED
+	_c44_free(w0)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	# the real world, as the Shell makes it
+	var w1: Node = _c44_landed(chosen, seed_value, trees, state)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var player: Node2D = w1.get_node("MainCharacter")
+	var colony: Node = w1.get_node("Colony")
+	var rv: Voyage = w1.get_node_or_null("Voyage")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var free_player: bool = GP.is_free(get_tree(), player.position, Vector2(14, 10), GP.MAP, player)
+	var at_shore: bool = emitted and player.position.distance_to(Vector2(state["player_at"])) < 48.0 and WaterMap.kind_at_tile(WaterMap.tile_of(player.position)) == WaterMap.LAND
+	var cam: Node = w1.get_node("Camera2D")
+	var restored: bool = rv != null and rv.mode == Voyage.Mode.ASHORE and rv.boat_state == Voyage.Boat.BEACHED and rv.boat.pos == Vector2(state["boat_pos"]) and rv.ship.pos == Vector2(state["ship_pos"]) and rv.boat.texture_path == Voyage.BOAT_EMPTY_TEXTURE and rv.boat.visible and rv.ship.visible and rv.ship.position == rv.ship.pos and rv.boat.position == rv.boat.pos and rv.ship.global_position == Vector2(state["ship_pos"])
+	var player_ok: bool = player.visible and not player.transitioning and cam != null and cam.target == player
+	_q("V5", "boarding and getting off: the anchor dropped %s with the rowboat alongside %s, it waited for the player %s, 'Board rowboat' put him in it (the loaded boat with him in it %s, at the ship %s); in open water 'Get off' was refused with '%s' (%s); at the rocky mounds '%s' (%s); he rowed %.0f px in %.1f s (%.1f px/s) and 'Get off' was offered at a beach %s (a shore cell %s, on a landing site %s, free ground for him %s); it landed (signal %s, state complete %s, the site %s cells from the one asked for %s), the rowboat is left beached (empty picture) %s; in the real world he stands on free ground at the shore %s (%s), on land %s, the rowboat lies beached where it was left and the ship at anchor %s, he is visible and the camera is his %s" % [anchored, tied, waits, boarded, crew_art, open_reason, refused_open, rocks_reason, rocks_ok, rowed_px, t_row, rowed_px / maxf(0.1, t_row), rowed_ok, shore_land, site_ok, free_spot, emitted, state_ok, "%.1f" % (Vector2(chosen["cell"] - site["cell"]).length() if emitted else -1.0), near_site, boat_empty, free_player, str(player.position), at_shore, restored, player_ok], anchored and tied and waits and boarded and crew_art and at_ship and not shore_before and refused_open and rocks_ok and rowed_ok and shore_land and site_ok and free_spot and emitted and state_ok and near_site and boat_empty and free_player and at_shore and restored and player_ok)
+	# V6: the friend steps ashore beside the player, with a line of text
+	await _c7_wait(func() -> bool: return colony.colonists.size() >= 1 and is_instance_valid(colony.colonists[0]), 5.0)
+	var friend = colony.colonists[0] if colony.colonists.size() >= 1 else null
+	var near_player: bool = friend != null and friend.position.distance_to(player.position) < 40.0
+	var on_land: bool = friend != null and WaterMap.kind_at_tile(WaterMap.tile_of(friend.position)) == WaterMap.LAND
+	var said: String = colony.ship.friend_line
+	var line_ok: bool = friend != null and said.contains(String(friend.display_name)) and said.contains("steps ashore")
+	_q("V6", "the friend steps ashore beside the player (%.0f px away, on land %s) and the line says '%s' %s; he is the first colonist and the only one (%d)" % [friend.position.distance_to(player.position) if friend != null else -1.0, on_land, said, line_ok, colony.colonists.size()], near_player and on_land and line_ok and colony.colonists.size() == 1)
+	# V7: the clock and the ship schedule start with the landing
+	var clock: Node = w1.get_node_or_null("GameClock")
+	var t0: float = clock.total_seconds() if clock != null else -1.0
+	await get_tree().create_timer(1.2).timeout
+	var t1: float = clock.total_seconds() if clock != null else -1.0
+	var sm: ShipManager = colony.ship
+	var scheduled: bool = sm != null and sm.state == ShipManager.State.AWAY and sm.ships_arrived == 0 and sm.next_arrival > t1 and clock != null and clock.day == 1
+	_q("V7", "in the voyage's preview world there is no game clock, colony or ship schedule %s; in the real world after the first landing the clock runs (%.1f s then %.1f s, day %s) and the first ship is on its schedule (away, next due at %.0f s) %s" % [preview_idle, t0, t1, str(clock.day) if clock != null else "?", sm.next_arrival if sm != null else -1.0, scheduled], preview_idle and t1 > t0 and t0 >= 0.0 and scheduled)
+	# V8: the beached rowboat can be boarded again (E at it), rowed to the ship, the ship sails, and he comes ashore again
+	var inter: Node = player.get_node("Interaction")
+	player.position = rv.boat.pos + (Vector2(chosen["sea"]) * -1.0) * 36.0
+	var seen_near: bool = false
+	for c in inter._all_candidates():
+		if String(c["kind"]) == "board_boat":
+			seen_near = true
+	player.position = rv.boat.pos + (Vector2(chosen["sea"]) * -1.0) * 400.0
+	var seen_far: bool = false
+	for c in inter._all_candidates():
+		if String(c["kind"]) == "board_boat":
+			seen_far = true
+	player.position = rv.boat.pos + (Vector2(chosen["sea"]) * -1.0) * 36.0
+	var clock_a: float = clock.total_seconds()
+	var msg: String = rv.board_beached_boat()
+	var in_boat: bool = msg == "" and rv.mode == Voyage.Mode.ROWING and not player.visible and player.transitioning and cam.target == rv.boat and rv.boat.texture_path == Voyage.BOAT_CREW_TEXTURE
+	# the settlement keeps running while he is afloat (real time passes here: nobody is steering)
+	rv.test_dir = Vector2.ZERO
+	await get_tree().create_timer(1.5).timeout
+	var clock_mid: float = clock.total_seconds()
+	var running_afloat: bool = rv.mode == Voyage.Mode.ROWING and clock_mid > clock_a + 0.5
+	# one vessel at a time: the keys move the boat, not the ship
+	var ship_at: Vector2 = rv.ship.pos
+	rv.test_dir = Vector2(1.0, 0.0) if chosen["sea"].x == 0 else Vector2(0.0, 1.0)
+	var boat_at: Vector2 = rv.boat.pos
+	for i in 6:
+		rv._process(0.1)
+	var one_vessel: bool = rv.ship.pos == ship_at and rv.boat.pos != boat_at
+	var t_back: float = _c44_steer(rv, rv.ship.pos + Vector2(70.0, 6.0), func() -> bool: return rv.boat_near_ship(), 80.0)
+	var reached_ship: bool = rv.boat_near_ship()
+	var aboard: bool = rv.board_ship() and rv.mode == Voyage.Mode.ABOARD and rv.boat_state == Voyage.Boat.STOWED and cam.target == rv.ship
+	var sails_again: bool = rv.lift_anchor() and rv.mode == Voyage.Mode.SAILING
+	rv.test_dir = Vector2(-1.0, 0.0) if rv.ship.east else Vector2(1.0, 0.0)
+	var ship_from: Vector2 = rv.ship.pos
+	for i in 20:
+		rv._process(0.1)
+	var moved_ship: bool = rv.ship.pos.distance_to(ship_from) > 20.0 and rv.boat.pos == rv.boat.pos
+	rv.test_dir = Vector2.ZERO
+	rv.ship.place(Vector2(state["ship_pos"]))
+	var again_down: bool = rv.drop_anchor() and rv.mode == Voyage.Mode.ABOARD
+	var launched: bool = rv.board_rowboat() and rv.mode == Voyage.Mode.ROWING
+	var t_there: float = _c44_steer(rv, Vector2(state["boat_pos"]), func() -> bool: return bool(rv.shore_check()["ok"]), 80.0)
+	var landed_again: bool = rv.get_off() and rv.mode == Voyage.Mode.ASHORE
+	var free_again: bool = GP.is_free(get_tree(), player.position, Vector2(14, 10), GP.MAP, player)
+	var back_ok: bool = player.visible and not player.transitioning and cam.target == player and rv.boat_state == Voyage.Boat.BEACHED and rv.boat.texture_path == Voyage.BOAT_EMPTY_TEXTURE
+	var clock_b: float = clock.total_seconds()
+	var hint_once: bool = rv.hint_log.size() == 1 and String(rv.hint_log[0]).contains("settlement keeps working")
+	_q("V8", "the beached rowboat: E beside it offers 'Board rowboat' %s (not 400 px away %s); boarding put him in it with the player out of the world and the camera on the boat %s; the keys moved the boat and not the ship %s; he rowed back to the ship in %.0f s %s, boarded it %s, lifted the anchor and sailed on %s, dropped it again %s, took the rowboat %s and rowed to the beach in %.0f s and got off on free ground %s (%s, camera and player back %s); the game clock went on while he rowed (%.1f to %.1f s) and the afloat hint came once (%s: %s)" % [seen_near, not seen_far, in_boat, one_vessel, t_back, reached_ship, aboard, sails_again and moved_ship, again_down, launched, t_there, landed_again, free_again, back_ok, clock_a, clock_mid, hint_once, str(rv.hint_log)], seen_near and not seen_far and in_boat and one_vessel and reached_ship and aboard and sails_again and moved_ship and again_down and launched and landed_again and free_again and back_ok and running_afloat and hint_once)
+	rv.test_dir = Vector2.INF
+	for c in get_tree().get_nodes_in_group("colonists").duplicate():
+		if is_instance_valid(c) and c.get_parent() == w1:
+			c.remove_from_group("colonists")
+	_c44_free(w1)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+# ---- V11 and V12: through the Shell
+func _c44_shell() -> void:
+	# V12: BB_FIXED_START=1 skips the voyage
+	OS.set_environment("BB_FIXED_START", "1")
+	var skip_wanted: bool = Voyage.wanted()
+	var shell_fixed: Node = (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	get_tree().root.add_child(shell_fixed)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var fw: Node = shell_fixed.world
+	var fixed_ok: bool = not skip_wanted and fw != null and not fw.intro_preview and fw.landing_site.is_empty() and fw.get_node_or_null("Voyage") == null and fw.get_node_or_null("MainCharacter") != null
+	var fixed_player: Vector2 = fw.get_node("MainCharacter").position if fw != null else Vector2.ZERO
+	var fixed_landing: Vector2 = fw.get_node("LandingPoint").position if fw != null else Vector2.ONE
+	var fixed_dock: bool = bool(WaterMap.dock_plan.get("ok", false))
+	var fixed_mine: bool = fw.get_tree().get_first_node_in_group("mine_entrances") != null
+	shell_fixed.get_parent().remove_child(shell_fixed)
+	shell_fixed.queue_free()
+	for i in 3:
+		await get_tree().process_frame
+	OS.set_environment("BB_FIXED_START", "")
+	var wanted_now: bool = Voyage.wanted()
+	var shell_game: Node = (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	get_tree().root.add_child(shell_game)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var iw: Node = shell_game.world
+	var v: Voyage = iw.get_node_or_null("Voyage")
+	var intro_ok: bool = wanted_now and iw != null and iw.intro_preview and v != null and iw.get_node_or_null("MainCharacter") == null
+	_q("V12", "BB_FIXED_START=1: the voyage is skipped (wanted %s), the world is the old fixed start (player %s at the landing %s + 24, no preview, no voyage, the generated boardwalk %s and the natural mine entrance %s) %s; without it the voyage runs (wanted %s, a preview world with the ship at the helm and no settlement) %s" % [skip_wanted, str(fixed_player), str(fixed_landing), fixed_dock, fixed_mine, fixed_ok, wanted_now, intro_ok], fixed_ok and fixed_player.distance_to(fixed_landing + Vector2(24, 0)) < 1.0 and fixed_dock and fixed_mine and intro_ok)
+	# V11: Esc opens the pause menu in every phase and nothing quits or cancels
+	var phases: PackedStringArray = []
+	var all_ok: bool = intro_ok
+	var order: Array = Ui.escape_order()
+	var mentions: bool = false
+	for entry in order:
+		if String(entry).to_lower().contains("voyage") or String(entry).to_lower().contains("anchor"):
+			mentions = true
+	var sites: Array = LandingSites.distinct(iw.intro_sites)
+	var site: Dictionary = sites[0]
+	var sea: Vector2 = Vector2(site["sea"])
+	var seed_value: int = iw.island_seed
+	# sailing
+	var esc: String = Ui.escape_pressed()
+	var up: bool = Ui.pause_menu.paused and is_instance_valid(v) and v.mode == Voyage.Mode.SAILING and not v.is_landing
+	var back: String = Ui.escape_pressed()
+	all_ok = all_ok and esc == "opened the pause menu" and up and back == "resumed" and not Ui.pause_menu.paused
+	phases.append("sailing: '%s' paused %s, '%s'" % [esc, up, back])
+	# at anchor
+	v.ship.place((site["point"] as Vector2) + sea * 6.0 * 32.0)
+	v.drop_anchor()
+	esc = Ui.escape_pressed()
+	up = Ui.pause_menu.paused and v.mode == Voyage.Mode.ABOARD
+	back = Ui.escape_pressed()
+	all_ok = all_ok and esc == "opened the pause menu" and up and back == "resumed"
+	phases.append("anchored: '%s' paused %s, '%s'" % [esc, up, back])
+	# in the rowboat
+	v.board_rowboat()
+	esc = Ui.escape_pressed()
+	up = Ui.pause_menu.paused and v.mode == Voyage.Mode.ROWING
+	back = Ui.escape_pressed()
+	all_ok = all_ok and esc == "opened the pause menu" and up and back == "resumed"
+	phases.append("rowing: '%s' paused %s, '%s'" % [esc, up, back])
+	# ashore (the real world: the Shell fades, makes it and fades in)
+	v.boat.place((site["point"] as Vector2) + sea * 26.0)
+	v.boat.pos = (site["point"] as Vector2) + sea * 20.0
+	var got_off: bool = v.get_off()
+	await get_tree().create_timer(3.5).timeout
+	var rw: Node = shell_game.world
+	var rv: Voyage = rw.get_node_or_null("Voyage") if rw != null else null
+	var real_ok: bool = got_off and rw != iw and rw != null and not rw.intro_preview and rv != null and rv.mode == Voyage.Mode.ASHORE and rw.get_node_or_null("MainCharacter") != null
+	esc = Ui.escape_pressed()
+	up = Ui.pause_menu.paused and rv != null and rv.mode == Voyage.Mode.ASHORE
+	back = Ui.escape_pressed()
+	all_ok = all_ok and real_ok and esc == "opened the pause menu" and up and back == "resumed"
+	phases.append("ashore: '%s' paused %s, '%s'" % [esc, up, back])
+	# and afloat in the real world
+	if rv != null:
+		var player: Node2D = rw.get_node("MainCharacter")
+		player.position = rv.boat.pos + (sea * -1.0) * 36.0
+		rv.board_beached_boat()
+		esc = Ui.escape_pressed()
+		up = Ui.pause_menu.paused and rv.mode == Voyage.Mode.ROWING
+		back = Ui.escape_pressed()
+		all_ok = all_ok and esc == "opened the pause menu" and up and back == "resumed"
+		phases.append("afloat again: '%s' paused %s, '%s'" % [esc, up, back])
+	_q("V11", "Esc in every phase opens the pause menu and the next Esc resumes it, the voyage is not cancelled by it and nothing quits (%s); the voyage registers nothing in the Esc list %s" % [" | ".join(phases), not mentions], all_ok and not mentions)
+	for c in get_tree().get_nodes_in_group("colonists").duplicate():
+		if is_instance_valid(c) and rw != null and c.get_parent() == rw:
+			c.remove_from_group("colonists")
+	shell_game.get_parent().remove_child(shell_game)
+	shell_game.queue_free()
+	for i in 3:
+		await get_tree().process_frame
+
+# ---- V14: the real world at a site (north / south shore and an east / west shore where there is one)
+func _c44_landing() -> void:
+	var w0: Node = _c44_preview(11)
+	var sites: Array = LandingSites.distinct(w0.intro_sites)
+	var seed_value: int = w0.island_seed
+	var trees: Array = w0.intro_trees
+	var all: Array = w0.intro_sites.duplicate()
+	_c44_free(w0)
+	var bad: Array = []
+	var rows: PackedStringArray = []
+	var tried: int = 0
+	var north_south_done: bool = false
+	var east_west_done: bool = false
+	for site in sites:
+		var ns: bool = site["sea"].x == 0
+		if (ns and north_south_done) or (not ns and east_west_done):
+			continue
+		if ns:
+			north_south_done = true
+		else:
+			east_west_done = true
+		tried += 1
+		var state: Dictionary = Voyage.state_for_site(site, all, trees)
+		var w: Node = _c44_landed(site, seed_value, trees, state)
+		for i in 6:
+			await get_tree().process_frame
+		var player: Node2D = w.get_node("MainCharacter")
+		var colony: Node = w.get_node("Colony")
+		var friend = null
+		for c in get_tree().get_nodes_in_group("colonists"):
+			if is_instance_valid(c) and c.get_parent() == w:
+				friend = c
+		var landing: Node2D = w.get_node("LandingPoint")
+		var GP = load("res://scripts/ground_placement.gd")
+		var free_player: bool = GP.is_free(get_tree(), player.position, Vector2(14, 10), Rect2(0, 0, 640, 640), player)
+		var free_landing: bool = GP.is_free(get_tree(), landing.position, Vector2(14, 10), Rect2(0, 0, 640, 640), friend)
+		var near_site: bool = player.position.distance_to((site["point"] as Vector2)) < 5.0 * 32.0
+		var on_land: bool = WaterMap.kind_at_tile(WaterMap.tile_of(player.position)) == WaterMap.LAND and WaterMap.kind_at_tile(WaterMap.tile_of(landing.position)) == WaterMap.LAND
+		var friend_at: bool = friend != null and friend.position.distance_to(player.position) < 40.0
+		if not (free_player and free_landing and near_site and on_land and friend_at):
+			bad.append("V14 %s: free player %s landing %s, near the site %s, on land %s, friend beside the player %s" % [str(site["cell"]), free_player, free_landing, near_site, on_land, friend_at])
+		rows.append("%s %s: player %s, landing %s" % [LandingSites.coast_word(site["sea"]), str(site["cell"]), str(player.position), str(landing.position)])
+		var cabin: Node2D = w.get_node("Cabin")
+		var plan: Dictionary = WaterMap.dock_plan
+		var ship_mgr: Node = colony.ship
+		var settler = colony.spawn_settler(&"none", landing.position + Vector2(30, 0))
+		await get_tree().process_frame
+		var l: Dictionary = WaterMap.landing_site["layout"]
+		var hint_text: String = "(no hints node)"
+		var hints: Node = w.get_node_or_null("OpeningHints")
+		var hints_ok: bool = false
+		if hints != null:
+			hint_text = hints._current_hint()
+			hints_ok = hints.player == player and w.get_node_or_null("PitSaw") == null
+		var yard_ok: bool = w.toolbox != null and w.toolbox.position.distance_to(cabin.position) < 130.0
+		var single_value: bool = WaterMap.landing_point(Vector2.ZERO) == landing.position and colony.landing.global_position == landing.position
+		var arrival_ok: bool = friend != null and friend.landing_position == landing.position and settler.landing_position == landing.position
+		var landing_marker: Node = w.get_node_or_null("ShipLanding")
+		var dock_ok: bool = plan.is_empty() and ship_mgr != null and ship_mgr.ship != null and ship_mgr.mode == ShipManager.Mode.OFFSHORE and not ship_mgr.anchorage.is_empty() and landing_marker != null and landing_marker.board_point().distance_to(site["point"]) < 3.0 * 32.0
+		var dock_near: float = landing_marker.board_point().distance_to(site["point"]) / 32.0 if landing_marker != null else -1.0
+		var cabin_inland: bool = cabin.position.distance_to(site["point"]) > 3.0 * 32.0 and cabin.position.distance_to(site["point"]) < 7.0 * 32.0
+		var trees_clear: bool = true
+		for t in get_tree().get_nodes_in_group("trees"):
+			if is_instance_valid(t) and t.get_parent() == w and LandingSites.in_keep_out(site, t.global_position):
+				trees_clear = false
+		# the player's own ship and rowboat are there, and the scheduled ship's anchorage is not on top of his ship
+		var rv: Voyage = w.get_node_or_null("Voyage")
+		var voyage_ok: bool = rv != null and rv.mode == Voyage.Mode.ASHORE and rv.boat_state == Voyage.Boat.BEACHED
+		var apart: bool = voyage_ok and ship_mgr.anchorage.has("centre") and (ship_mgr.anchorage["centre"] as Vector2).distance_to(rv.ship.pos) >= 6.0 * 32.0
+		if not (single_value and arrival_ok and dock_ok and hints_ok and yard_ok and cabin_inland and trees_clear and voyage_ok and apart):
+			bad.append("V14 %s: single value %s, arrivals %s, anchorage %s (%.1f cells from the site), hints read the moved world %s (hint '%s'), yard %s, cabin inland %s, trees cleared %s, voyage %s, anchorage apart from his ship %s" % [str(site["cell"]), single_value, arrival_ok, dock_ok, dock_near, hints_ok, hint_text, yard_ok, cabin_inland, trees_clear, voyage_ok, apart])
+		rows.append("   scheduled ship at anchor %s, the beach landing %.1f cells from the site, settler lands at %s" % [str(ship_mgr.anchorage.get("slot")), dock_near, str(settler.landing_position)])
+		for c in get_tree().get_nodes_in_group("colonists").duplicate():
+			if is_instance_valid(c) and c.get_parent() == w:
+				c.remove_from_group("colonists")
+		_c44_free(w)
+		await get_tree().process_frame
+		await get_tree().process_frame
+	_q("V14", "the real world at %d sites (a north / south shore and an east / west shore where there is one): the player and the friend stand on free open ground, the old systems follow the chosen point, the scheduled ship anchors away from his ship (%s) %s" % [tried, "; ".join(rows), str(bad)], tried >= 1 and bad.is_empty())
+
+
+# ======================================================================================================================================================================
+# WORLD 45: no generated boardwalk; the PIER the player builds; the ship at anchor and the rowboat. It runs in a LANDED world (a landing the player chose: the harness makes it with
+# LandingSites.landed_world, LANDED=1); the player's own ship lies at anchor and his rowboat on the beach (voyage.gd). P1 no boardwalk is generated (and the old fixed start still has one: letter f), P3 the pier blueprint places only on valid shore / salt water and shows green or red, P4 builders build it and it costs what it should, P5 before
+# the pier the ship anchors offshore and a rowboat brings the letter, P6 a rowboat brings one settler at most, P7 once it is built ships dock at its end with the gangplank and the anchors line up
+# (full batches), P8 taking it down sends the ships back to anchor, P9 the ~6 day schedule is the same in both ways, P10 letters, reply by return and leaving by ship work in both. V9 (the pier blueprint, the
+# builders, ships anchoring offshore before it and docking after: P3 + P4 + P5 + P7 together), V10 the player's own ship can be sailed to the finished pier and docks there (the scheduled ships wait for the
+# berth). ONLY45=<letters a-g>.
+# ======================================================================================================================================================================
+
+func _c45_prep(world: Node) -> void:
+	PlankGuard.enabled = false
+	if world.get("_first_pit_built") != null:
+		world._first_pit_built = true
+	var unlocks: Node = get_tree().get_first_node_in_group("unlock_manager")
+	if unlocks != null:
+		unlocks.unlock_all()
+	var guard = get_tree().get_first_node_in_group("held_item_guard")
+	if guard != null:
+		guard.count_check = false
+	set_time(day, 0.3)
+
+func _self_check_world45() -> void:
+	var world: Node = get_parent()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if world.get("landing_site") == null or world.landing_site.is_empty() or colony == null:
+		_q("P1", "this world is not a landed one (run with LANDED=1)", false)
+		return
+	var only: String = OS.get_environment("ONLY45")
+	var quiet: Array = _c7_quiet_npcs(world, true)
+	if only == "" or only.contains("a"):
+		await _c45_boardwalk(world, colony)
+	_c45_prep(world)
+	if only == "" or only.contains("b"):
+		await _c45_rules(world, colony)
+	if only == "" or only.contains("c"):
+		await _c45_offshore(world, colony)
+	if only == "" or only.contains("d"):
+		await _c45_build_and_dock(world, colony)
+	if only.contains("f"):
+		await _c45_fixed()
+	if only == "":
+		_q("V9", "the pier: the blueprint places only on valid shore and sea and shows green or red %s, builders built it and it cost what it should %s, before it the scheduled ship anchored offshore and a rowboat brought the letter %s, after it the ship docks at its end with the gangplank %s" % [q_log.get("P3", false), q_log.get("P4", false), q_log.get("P5", false), q_log.get("P7", false)], bool(q_log.get("P3", false)) and bool(q_log.get("P4", false)) and bool(q_log.get("P5", false)) and bool(q_log.get("P7", false)))
+	Engine.time_scale = 1.0
+	_c7_quiet_npcs(world, false, quiet)
+
+# ---- P1: no generated boardwalk
+func _c45_boardwalk(world: Node, colony: Node) -> void:
+	var sm: ShipManager = colony.ship
+	var player = world.get_node("MainCharacter")
+	var site: Dictionary = world.landing_site
+	var no_walk: bool = WaterMap.pier_cells.is_empty() and WaterMap.dock_plan.is_empty() and sm.gangplank == null and get_tree().get_nodes_in_group("pier_posts").is_empty() and get_tree().get_nodes_in_group("gangplanks").is_empty()
+	var layers_ok: bool = true
+	for layer in get_tree().get_nodes_in_group("boardwalk_layers"):
+		layers_ok = false
+	var shore: Vector2i = site["cell"]
+	var beach_ok: bool = WaterMap.kind_at_tile(shore) == WaterMap.LAND and WaterMap.is_ocean(shore + Vector2i(site["sea"])) and WaterMap.kind_at_tile(shore + Vector2i(site["sea"])) != WaterMap.PIER
+	_q("P1", "the chosen landing has no generated boardwalk: no pier cells %s, no dock plan %s, no gangplank %s, no posts %s, no boardwalk layer %s; the shore cell %s is plain beach %s (the old fixed start keeps its boardwalk: letter f)" % [WaterMap.pier_cells.is_empty(), WaterMap.dock_plan.is_empty(), sm.gangplank == null, get_tree().get_nodes_in_group("pier_posts").is_empty(), layers_ok, str(shore), beach_ok], no_walk and layers_ok and beach_ok)
+	var rv: Voyage = world.get_node_or_null("Voyage")
+	var has_voyage: bool = rv != null and rv.mode == Voyage.Mode.ASHORE and rv.boat_state == Voyage.Boat.BEACHED and rv.ship.visible
+	_q("P1v", "the landed world has the player's own ship at anchor and his rowboat on the beach (no opening ride any more) %s" % has_voyage, has_voyage and not sm.get("opening_active") == true)
+
+# ---- P3: the pier blueprint: where it may be placed, green or red
+func _key45(code: Key) -> InputEventKey:
+	var e := InputEventKey.new()
+	e.keycode = code
+	e.physical_keycode = code
+	e.pressed = true
+	return e
+
+func _c45_rules(world: Node, colony: Node) -> void:
+	var tree: SceneTree = get_tree()
+	var mode: Node = world.get_node("BuildMode")
+	var site: Dictionary = Pier.first_site(tree, 5)
+	var good: bool = not site.is_empty()
+	var ok_text: String = ""
+	if good:
+		ok_text = str(Pier.check(tree, site["shore"], site["dir"], 5))
+	# the refusals, one by one
+	var inland := Vector2i(10, 10)
+	var not_shore: Dictionary = mode.pier_at(inland, 5)
+	var over_land: Dictionary = Pier.check(tree, site["shore"], -int(site["dir"]), 5) if good else {}
+	var edge_text: String = ""
+	for y in range(WaterMap.origin.y, WaterMap.origin.y + WaterMap.rows):
+		for x in range(WaterMap.origin.x, WaterMap.origin.x + WaterMap.cols):
+			var c := Vector2i(x, y)
+			if edge_text == "" and WaterMap.kind_at_tile(c) == WaterMap.LAND:
+				for d in [-1, 1]:
+					if WaterMap.is_ocean(c + Vector2i(0, d)):
+						var r: Dictionary = Pier.check(tree, c, d, 8)
+						if r["text"] == Pier.TEXT_EDGE:
+							edge_text = r["text"]
+	var short_r: Dictionary = Pier.check(tree, site["shore"], site["dir"], 3) if good else {}
+	var long_r: Dictionary = Pier.check(tree, site["shore"], site["dir"], 9) if good else {}
+	# the ghost: green on a good place, red where it cannot go; [ and ] change the length within 4 .. 8
+	var index: int = -1
+	for i in mode.building_types.size():
+		if mode.building_types[i].pier:
+			index = i
+	mode._set_active(true)
+	mode.choose(index)
+	mode.pier_length = 5
+	var shore_c: Vector2 = (Vector2(site["shore"]) + Vector2(0.5, 0.5)) * 32.0
+	mode.pier_cursor = shore_c
+	mode._process(0.0)
+	var green: bool = mode._pier_ghost.visible and mode._pier_ghost.ok and mode._pier_ghost.cells.size() == 5 and bool(mode.last_result["ok"])
+	var first_cell_ok: bool = mode._pier_ghost.cells[0] == site["shore"] + Vector2i(0, int(site["dir"]))
+	mode.pier_cursor = (Vector2(inland) + Vector2(0.5, 0.5)) * 32.0
+	mode._pier_key = ""
+	mode._process(0.0)
+	var red_inland: bool = not mode._pier_ghost.ok and not bool(mode.last_result["ok"])
+	mode.pier_cursor = shore_c
+	mode._pier_key = ""
+	for i in 6:
+		mode._unhandled_input(_key45(KEY_BRACKETRIGHT))
+	var max_len: int = mode.pier_length
+	for i in 8:
+		mode._unhandled_input(_key45(KEY_BRACKETLEFT))
+	var min_len: int = mode.pier_length
+	mode.pier_length = 5
+	# placing: one blueprint, and only one
+	mode._try_place()
+	var placed = Pier.existing(tree)
+	var placed_ok: bool = placed != null and placed.state == placed.State.WAITING and placed.pier_length == 5 and placed.pier_shore == site["shore"]
+	var count_before: int = tree.get_nodes_in_group("piers").size()
+	mode._try_place()
+	var still_one: bool = tree.get_nodes_in_group("piers").size() == count_before
+	var second_text: String = String(Pier.check(tree, site["shore"], site["dir"], 5)["text"])
+	mode._set_active(false)
+	mode.pier_cursor = Vector2.INF
+	var cancelled: bool = false
+	if placed != null and placed.can_cancel():
+		placed.cancel()
+		cancelled = true
+	await get_tree().process_frame
+	_q("P3", "the pier blueprint: a valid shore/sea place is accepted %s (%s); refused: off the shore '%s', over land '%s', too close to the edge '%s', a pier of 3 '%s' and of 9 '%s', a second one '%s'; the ghost is green on the good place %s (5 cells from the sea side of the shore cell %s) and red inland %s; [ and ] keep the length within %d .. %d; placing made one blueprint %s and not a second %s; it can be cancelled %s" % [good, ok_text, not_shore["text"], over_land.get("text", ""), edge_text, short_r.get("text", ""), long_r.get("text", ""), second_text, green, first_cell_ok, red_inland, min_len, max_len, placed_ok, still_one, cancelled], good and bool(Pier.check(tree, site["shore"], site["dir"], 5)["ok"]) and not_shore["text"] == Pier.TEXT_SHORE and over_land.get("text", "") == Pier.TEXT_LAND and edge_text == Pier.TEXT_EDGE and short_r.get("text", "") == Pier.TEXT_LENGTH and long_r.get("text", "") == Pier.TEXT_LENGTH and second_text == Pier.TEXT_ONE_ONLY and green and first_cell_ok and red_inland and min_len == 4 and max_len == 8 and placed_ok and still_one and cancelled)
+
+# ---- a visit of the ship (shared by P5, P6, P7, P9, P10)
+func _c45_visit(sm: ShipManager, settlers: Array) -> void:
+	_c22_reset_ship(sm, 0.3)
+	sm.agreed = settlers.size()
+	sm.agreed_people = settlers.duplicate()
+	set_time(day, 0.3)
+	sm.call_ship_now()
+
+# ---- P5, P6, P9 (anchored), P10 (anchored): the ship at anchor and the rowboat
+func _c45_offshore(world: Node, colony: Node) -> void:
+	var sm: ShipManager = colony.ship
+	for i in 6:
+		await get_tree().process_frame
+	# (a landing by the voyage has no house: two are put up here, one for the friend and one free for the settler the rowboat brings)
+	_c9_house(world, WaterMap.landing_point() + Vector2(90, 40))
+	_c9_house(world, WaterMap.landing_point() + Vector2(-90, 40))
+	colony._assign_colonists()
+	Engine.time_scale = 6.0
+	var before: int = colony.colonists.size()
+	_c45_visit(sm, [&"farmer", &"cook", &"carpenter"])
+	var mode_now: bool = sm.mode == ShipManager.Mode.OFFSHORE
+	var hint_arriving: String = sm.hint_text()
+	await _c32_wait(func() -> bool: return sm.state == ShipManager.State.DOCKED, 30.0)
+	var no_gang: bool = sm.gangplank == null and WaterMap.dock_plan.is_empty()
+	var at_anchor: bool = sm.ship.waterline_origin().distance_to(sm.anchorage["origin"]) < 2.0
+	var not_yet: bool = not sm.visit_ready and sm.letters.is_empty() and not sm.letter_waiting and sm.offer == 0
+	var hint_at_anchor: String = sm.hint_text()
+	await _c32_wait(func() -> bool: return sm.visit_ready, 40.0)
+	var boat_here: bool = sm.rowboat.at_beach() and sm.boat_ashore and sm.rowboat.visible
+	var letter: Dictionary = sm.current_letter()
+	var letter_ok: bool = not letter.is_empty() and bool(letter.get("offshore", false)) and String(letter["body"]).contains("cannot dock without a pier")
+	var hud45: Node = get_tree().get_first_node_in_group("ship_hud")
+	var waiting: bool = sm.letter_waiting or (hud45 != null and hud45.panel.is_open)
+	if hud45 != null and hud45.panel.is_open:
+		hud45.panel.close()
+	var offer_capped: bool = sm.offer <= 1 and sm.offer >= 1
+	var crate_ok: bool = sm.supply_crate == null or (is_instance_valid(sm.supply_crate) and sm.supply_crate.global_position.distance_to(WaterMap.landing_point()) < 8.0 * 32.0)
+	var heavy_off: bool = not sm.heavy_goods_possible()
+	_q("P5", "no pier: the ship anchors offshore (mode offshore %s; hint '%s' then '%s'), no gangplank and no dock plan %s, it lies at its anchorage %s, nothing is delivered before the rowboat is ashore %s; then the rowboat is at the beach %s and brings the letter (says why: %s, new-letter flag %s, offer %d), the supplies crate is on the beach near the landing %s; heavy goods are not possible %s" % [mode_now, hint_arriving, hint_at_anchor, no_gang, at_anchor, not_yet, boat_here, letter_ok, waiting, sm.offer, crate_ok, heavy_off], mode_now and no_gang and at_anchor and not_yet and boat_here and letter_ok and waiting and offer_capped and crate_ok and heavy_off and hint_at_anchor.contains("anchor"))
+	# P6: three were agreed, one comes
+	await _c32_wait(func() -> bool: return sm.settlers_total >= 1, 20.0)
+	for i in 120:
+		await get_tree().process_frame
+	var arrived: int = colony.colonists.size() - before
+	_q("P6", "three settlers were agreed on the last reply, the rowboat brought %d (limit %d): settlers_total %d, colonists %d -> %d" % [arrived, ShipManager.BOAT_BATCH_LIMIT, sm.settlers_total, before, colony.colonists.size()], arrived == 1 and sm.settlers_total == 1)
+	# P10 (anchored): the reply by return, and leaving by ship (by the rowboat)
+	var can: bool = sm.can_reply()
+	sm.set_reply(1)
+	var sent: bool = sm.send_reply()
+	var leaver = colony.colonists[colony.colonists.size() - 1]
+	leaver.hunger.value = 100.0
+	leaver.rest.value = 100.0
+	leaver.leave_ordered = true
+	set_time(day, 0.3)
+	var boarded: bool = await _c32_wait(func() -> bool: return sm.passengers_total >= 1 or not is_instance_valid(leaver) or not colony.colonists.has(leaver), 60.0)
+	var left_ok: bool = sm.passengers_total == 1 and not colony.colonists.has(leaver)
+	await _c32_wait(func() -> bool: return sm.state == ShipManager.State.AWAY, 120.0)
+	var interval_ok: bool = absf((sm.next_arrival - sm.arrived_at) - float(sm.ship_interval_days) * day_length) < 1.0
+	var reply_ok: bool = sm.agreed == 1 and sm.last_reply_sent
+	var boat_back: bool = not sm.rowboat.visible
+	_q("P9a", "the schedule at anchor: every %d days (the next ship is %.0f s after this one arrived = %d x %.0f s) %s, the first on day %d, the ship now away %s, the rowboat aboard again %s" % [sm.ship_interval_days, sm.next_arrival - sm.arrived_at, sm.ship_interval_days, day_length, interval_ok, sm.first_ship_day, sm.state == ShipManager.State.AWAY, boat_back], interval_ok and sm.ship_interval_days == 6 and sm.first_ship_day == 3 and boat_back)
+	_q("P10a", "at anchor: the letter could be answered %s, the reply was sent %s and came to be what the next ship brings (%d) %s; a colonist who was to go went down to the rowboat and sailed %s" % [can, sent, sm.agreed, reply_ok, left_ok], can and sent and reply_ok and boarded and left_ok)
+	Engine.time_scale = 1.0
+
+# ---- P4, P7, P8, P9, P10: build the pier, dock at it, take it down
+func _c45_build_and_dock(world: Node, colony: Node) -> void:
+	var tree: SceneTree = get_tree()
+	var sm: ShipManager = colony.ship
+	for i in 6:
+		await get_tree().process_frame
+	var friend = colony.colonists[0]
+	# (the starting planks lie beside the crate near the landing now: this check is about the Storage's planks, so they are put aside)
+	for pile in tree.get_nodes_in_group("plank_piles").duplicate():
+		pile.remove_from_group("plank_piles")
+		pile.queue_free()
+	var site: Dictionary = Pier.first_site(tree, 5, WaterMap.landing_point())
+	# the cost, by length (a blueprint at 8 and at 4 cells)
+	var costs: PackedStringArray = []
+	var cost_ok: bool = true
+	var t: BuildingType = Pier.type()
+	for len in [8, 4]:
+		# (the cost does not depend on the place: a blueprint of each length is made here without the placing rules)
+		var bp: Node2D = (load("res://scenes/Building.tscn") as PackedScene).instantiate()
+		bp.building_type = t
+		bp.pier_shore = site["shore"]
+		bp.pier_dir = site["dir"]
+		bp.pier_length = len
+		bp.position = Pier.origin_for(site["shore"], site["dir"])
+		world.add_child(bp, true)
+		if bp == null:
+			cost_ok = false
+			costs.append("%d: refused" % len)
+			continue
+		var ok_len: bool = bp.plank_cost == 2 * len and int(bp.materials_cost.get("log", 0)) == len and bp.BUILD_HITS == t.hits_per_cell * len and is_equal_approx(bp.build_time, t.time_per_cell * len) and bp.footprint == Vector2i(1, len)
+		cost_ok = cost_ok and ok_len
+		costs.append("%d cells: %d planks + %d logs, %d hits, %.0f s" % [len, bp.plank_cost, int(bp.materials_cost.get("log", 0)), bp.BUILD_HITS, bp.build_time])
+		bp.cancel()
+		await get_tree().process_frame
+		await get_tree().process_frame
+	var items_ok: bool = str(t.cost_items()) == str([[&"plank", 2], [&"log", 1]])
+	var blueprint = Pier.spawn(world, site["shore"], site["dir"], 4, false)
+	var tip_cell: Vector2i = site["shore"] + Vector2i(0, int(site["dir"]) * 4)
+	# a Storage with the planks and logs (and a little over), a builder
+	var host_crate: Array = _c41_storage(world, WaterMap.landing_point() + Vector2(0, 0))
+	var host = host_crate[0]
+	host.add_planks(blueprint.plank_cost + 2)
+	host.logs_stored = int(blueprint.materials_cost["log"]) + 1
+	_c41_set_role(friend, &"builder", WaterMap.landing_point() + Vector2(20, 20))
+	set_time(day, 0.3)
+	Engine.time_scale = 6.0
+	var built: bool = await _c32_wait(func() -> bool: return blueprint.state == blueprint.State.BUILT, 420.0)
+	Engine.time_scale = 1.0
+	var spent_planks: bool = blueprint.planks_ready == blueprint.plank_cost
+	var spent_logs: bool = int(blueprint.materials_ready.get("log", 0)) == 4
+	var left_over: bool = host.planks_stored == 2 and host.logs_stored == 1
+	var cells_ok: bool = built and WaterMap.pier_cells.size() == 4 and WaterMap.kind_at_tile(tip_cell) == WaterMap.PIER
+	_q("P4", "the pier costs by length (%s) %s and its card shows %s; a Builder fetched the planks and dragged the logs and hammered it: built %s, delivered %d planks / %d logs %s %s, what was left in the Storage (planks %d, logs %d) is exactly what was over %s, its 4 cells are boardwalk now %s" % ["; ".join(costs), cost_ok, str(t.cost_items()), built, blueprint.planks_ready, int(blueprint.materials_ready.get("log", 0)), spent_planks, spent_logs, host.planks_stored, host.logs_stored, left_over, cells_ok], cost_ok and items_ok and built and spent_planks and spent_logs and left_over and cells_ok)
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	await _c45_player_ship(world, colony)
+	# P7: a ship at the pier
+	var plan: Dictionary = WaterMap.dock_plan
+	var plan_ok: bool = bool(plan.get("ok", false)) and plan["land_cell"] == site["shore"] and plan["tip_cell"] == tip_cell
+	var before: int = colony.colonists.size()
+	Engine.time_scale = 6.0
+	_c45_visit(sm, [&"farmer", &"cook", &"carpenter"])
+	var pier_mode: bool = sm.mode == ShipManager.Mode.PIER and sm.gangplank != null
+	await _c32_wait(func() -> bool: return sm.state == ShipManager.State.DOCKED, 30.0)
+	var hud46: Node = get_tree().get_first_node_in_group("ship_hud")
+	if hud46 != null and hud46.panel.is_open:
+		hud46.panel.close()
+	var gang_open: bool = await _c32_wait(func() -> bool: return sm.gangplank != null and sm.gangplank.is_open(), 10.0)
+	var gp: Gangplank = sm.gangplank
+	var pier_anchor_ok: bool = gp != null and gp.pier_anchor.distance_to(DockPlanner.pier_anchor(tip_cell, int(site["dir"]))) < 0.5
+	var plank_len_ok: bool = gp != null and absf(gp.deck_point.distance_to(gp.pier_anchor) - float(plan["plank_length"])) < 0.5
+	var rel: Vector2 = plan["dock"]["hull_rel"]
+	var east: bool = bool(plan["facing_east"])
+	var hull_anchor_world: Vector2 = Vector2(float(plan["ship_origin"].x) + rel.x * (-1.0 if east else 1.0), float(plan["ship_origin"].y) + rel.y)
+	var anchors_meet: bool = bool(plan.get("anchors_meet", false)) and hull_anchor_world.distance_to(plan["deck_point"]) < 1.5
+	var ship_at_berth: bool = sm.ship.waterline_origin().distance_to(Vector2(plan["ship_origin"])) < 2.0 or sm.ship.position.distance_to(Vector2(plan["ship_origin"]) - Vector2(0.0, float(plan["sort_lift"]))) < 2.0
+	var letter_now: Dictionary = sm.current_letter()
+	var letter_normal: bool = not bool(letter_now.get("offshore", true)) and sm.offer >= 2 and not String(letter_now["body"]).contains("cannot dock")
+	await _c32_wait(func() -> bool: return sm.settlers_total >= 3, 60.0)
+	var full_batch: int = colony.colonists.size() - before
+	var heavy_on: bool = sm.heavy_goods_possible()
+	var block: String = load("res://scripts/dismantle.gd").block_reason(tree, blueprint, tree.get_first_node_in_group("player"))
+	_q("P7", "with the pier built the next ship docks at its end: pier mode %s, the gangplank is laid %s at the pier's end %s (its length %s), the hull anchor lines up with the plank's top %s (%.1f px), the ship is at its berth %s, the letter is the normal one (offer %d) %s, a full batch landed: %d of 3 %s, heavy goods are possible %s, and the pier cannot be taken down while the ship is there ('%s')" % [pier_mode, gang_open, pier_anchor_ok, plank_len_ok, anchors_meet, hull_anchor_world.distance_to(plan["deck_point"]), ship_at_berth, sm.offer, letter_normal, full_batch, full_batch == 3, heavy_on, block], plan_ok and pier_mode and gang_open and pier_anchor_ok and plank_len_ok and anchors_meet and ship_at_berth and letter_normal and full_batch == 3 and heavy_on and block == "A ship is at the pier.")
+	# P10 (docked): the reply and leaving
+	var can2: bool = sm.can_reply()
+	sm.set_reply(2)
+	var sent2: bool = sm.send_reply()
+	var leaver2 = colony.colonists[colony.colonists.size() - 1]
+	leaver2.hunger.value = 100.0
+	leaver2.rest.value = 100.0
+	leaver2.leave_ordered = true
+	set_time(day, 0.3)
+	var pax_before: int = sm.passengers_total
+	await _c32_wait(func() -> bool: return sm.passengers_total > pax_before or not colony.colonists.has(leaver2), 90.0)
+	var left2: bool = sm.passengers_total == pax_before + 1 and not colony.colonists.has(leaver2)
+	await _c32_wait(func() -> bool: return sm.state == ShipManager.State.AWAY, 150.0)
+	var interval2: bool = absf((sm.next_arrival - sm.arrived_at) - float(sm.ship_interval_days) * day_length) < 1.0
+	Engine.time_scale = 1.0
+	_q("P9b", "the schedule at the pier: the next ship is %d days after this one arrived %s (the same as at anchor), the ship is away again %s" % [sm.ship_interval_days, interval2, sm.state == ShipManager.State.AWAY], interval2 and sm.state == ShipManager.State.AWAY)
+	_q("P10b", "at the pier: the reply could be written %s and was sent %s (agreed %d), a colonist walked up the gangplank and sailed %s" % [can2, sent2, sm.agreed, left2], can2 and sent2 and sm.agreed == 2 and left2)
+	# P8: the pier comes down (the real way: the hammer, press after press), the ships anchor again
+	var player = tree.get_first_node_in_group("player")
+	var dismantled: bool = false
+	var presses: int = 0
+	while presses < 60 and is_instance_valid(blueprint) and not blueprint.is_queued_for_deletion():
+		var r: Dictionary = load("res://scripts/dismantle.gd").hit(tree, blueprint)
+		presses += 1
+		if bool(r.get("finished", false)):
+			break
+	await get_tree().process_frame
+	await get_tree().process_frame
+	dismantled = not is_instance_valid(blueprint) or blueprint.is_queued_for_deletion() or Pier.existing(tree) == null
+	var sea_again: bool = WaterMap.pier_cells.is_empty() and WaterMap.is_ocean(tip_cell) and WaterMap.is_ocean(site["shore"] + Vector2i(0, int(site["dir"])))
+	var nothing_left: bool = WaterMap.dock_plan.is_empty() and sm.gangplank == null and get_tree().get_nodes_in_group("pier_posts").filter(func(n) -> bool: return not n.is_queued_for_deletion()).is_empty() and get_tree().get_nodes_in_group("gangplanks").filter(func(n) -> bool: return not n.is_queued_for_deletion()).is_empty()
+	var back_offshore: bool = sm.mode == ShipManager.Mode.OFFSHORE and not sm.heavy_goods_possible()
+	# (a free house for the settler the rowboat brings: with none it brings nobody)
+	var extra: int = 0
+	while colony.free_houses() < 1 and extra < 6:
+		_c9_house(world, WaterMap.landing_point() + Vector2(float(extra) * 90.0 - 100.0, 110.0))
+		colony._assign_colonists()
+		extra += 1
+	var settlers0: int = colony.colonists.size()
+	Engine.time_scale = 6.0
+	_c45_visit(sm, [&"farmer", &"cook"])
+	await _c32_wait(func() -> bool: return sm.visit_ready, 60.0)
+	var again_boat: bool = sm.mode == ShipManager.Mode.OFFSHORE and sm.rowboat.at_beach() and sm.gangplank == null and bool(sm.current_letter().get("offshore", false)) and sm.offer <= 1
+	await _c32_wait(func() -> bool: return sm.settlers_total >= 1, 20.0)
+	for i in 60:
+		await get_tree().process_frame
+	var one_only: bool = colony.colonists.size() - settlers0 == 1
+	Engine.time_scale = 1.0
+	_q("P8", "the pier taken down with the hammer (%d presses) is gone %s, its cells are sea again %s, no boardwalk, gangplank or posts are left %s, the ships anchor again %s; the next ship came to anchor with the rowboat %s and one settler of two came %s" % [presses, dismantled, sea_again, nothing_left, back_offshore, again_boat, one_only], dismantled and sea_again and nothing_left and back_offshore and again_boat and one_only)
+
+# ---- V10: the player's own ship is sailed to the finished pier and docks there
+func _c45_player_ship(world: Node, colony: Node) -> void:
+	var tree: SceneTree = get_tree()
+	var sm: ShipManager = colony.ship
+	var rv: Voyage = world.get_node_or_null("Voyage")
+	if rv == null:
+		_q("V10", "this world has no voyage", false)
+		return
+	var plan: Dictionary = WaterMap.dock_plan
+	var b: Dictionary = rv.berth()
+	var home: Vector2 = rv.ship.pos
+	var player: Node2D = world.get_node("MainCharacter")
+	var cam: Node = tree.get_first_node_in_group("main_camera")
+	var out: Vector2 = rv.berth_out()
+	# afloat in the ship, far from the berth: no 'Dock' (the farthest place on the way round the island)
+	var far_pt: Vector2 = home
+	for lp in Voyage.make_loop():
+		if lp.distance_to(b["pos"]) > far_pt.distance_to(b["pos"]):
+			far_pt = lp
+	rv.load_state({"mode": int(Voyage.Mode.SAILING), "boat": int(Voyage.Boat.BEACHED), "docked": false, "ship_pos": far_pt, "ship_east": false, "boat_pos": rv.boat.pos, "boat_east": false})
+	rv._process(0.05)
+	var far_no_dock: bool = not bool(rv.dock_check()["ok"]) and not (rv._buttons["act"] as Button).visible
+	rv.ship.place(out)
+	rv._process(0.05)
+	var near_dock: bool = bool(rv.dock_check()["ok"]) and (rv._buttons["act"] as Button).visible and (rv._buttons["act"] as Button).text == "Dock"
+	var afloat_ok: bool = not player.visible and player.transitioning and cam.target == rv.ship
+	rv.primary_action()
+	await get_tree().create_timer(2.2).timeout
+	var berth_pos: Vector2 = b["pos"]
+	var at_berth: bool = rv.docked and rv.mode == Voyage.Mode.ABOARD and rv.ship.pos.distance_to(berth_pos) < 2.0 and rv.ship.east == bool(plan["facing_east"])
+	var off: float = rv.ship.pos.distance_to(berth_pos)
+	var undock_label: bool = (rv._buttons["anchor"] as Button).text == "Undock" and (rv._buttons["ashore"] as Button).visible
+	# the scheduled ship waits for the berth
+	sm.state = ShipManager.State.AWAY
+	sm.next_arrival = sm._now()
+	for i in 12:
+		await get_tree().process_frame
+	var waits: bool = sm.state == ShipManager.State.AWAY and sm._berth_hint_said
+	# he steps onto the pier and boards again from it
+	var ashore: bool = rv.go_ashore() and rv.mode == Voyage.Mode.ASHORE and player.visible and cam.target == player
+	var near_ship: bool = rv.docked_ship_near(player.position)
+	var inter: Node = player.get_node("Interaction")
+	var cand: bool = false
+	for c in inter._all_candidates():
+		if String(c["kind"]) == "board_ship":
+			cand = true
+	var re_aboard: bool = rv.board_docked_ship() == "" and rv.mode == Voyage.Mode.ABOARD and rv.docked and not player.visible
+	# undocking: the ship glides out and the player has the helm; then the scheduled ship comes in
+	var undocked: bool = rv.lift_anchor() and rv.mode == Voyage.Mode.SAILING and not rv.docked
+	await get_tree().create_timer(2.2).timeout
+	var out_again: bool = rv.ship.pos.distance_to(berth_pos) > 90.0 and rv.ship.is_clear(rv.ship.pos)
+	for i in 12:
+		await get_tree().process_frame
+	var came: bool = sm.state != ShipManager.State.AWAY
+	# with the scheduled ship in the berth he cannot dock
+	rv.ship.place(out)
+	rv._process(0.05)
+	var busy_text: String = String(rv.dock_check()["text"])
+	rv.primary_action()
+	var busy_ok: bool = not rv.docked and busy_text == Voyage.TEXT_BUSY_BERTH
+	_c22_reset_ship(sm, 0.3)
+	sm.next_arrival = sm._now() + 100000.0
+	# the voyage is put back: he is ashore, the ship at anchor, the rowboat on the beach
+	rv.load_state({"mode": int(Voyage.Mode.ASHORE), "boat": int(Voyage.Boat.BEACHED), "docked": false, "ship_pos": home, "ship_east": false, "boat_pos": rv.boat.pos, "boat_east": false})
+	_q("V10", "the player's ship at the finished pier: far from the berth there is no 'Dock' %s, near it the button says 'Dock' %s; E docked it into the berth (%.1f px off, docked and facing as the scheduled ships do %s, 'Undock' and 'Go ashore' shown %s); the scheduled ship due meanwhile waited outside %s; he stepped onto the pier %s, E beside the docked ship offers 'Board ship' %s and boards again %s; undocked, the ship glided out %s and the scheduled ship then came %s; with that ship at the pier 'Dock' says '%s' and docks nothing %s" % [far_no_dock, near_dock, off, at_berth, undock_label, waits, ashore and near_ship, cand, re_aboard, out_again, came, busy_text, busy_ok], far_no_dock and near_dock and afloat_ok and at_berth and undock_label and waits and ashore and near_ship and cand and re_aboard and undocked and out_again and came and busy_ok)
+
+# ---- P1b: the OLD fixed start (BB_FIXED_START: the tests, the bug-bash) still has its generated boardwalk and docks the ship (a fixed world made here; it replaces the WaterMap data, so it runs last / alone)
+func _c45_fixed() -> void:
+	var w: Node = (load("res://scenes/lumberjack_test.tscn") as PackedScene).instantiate()
+	get_tree().root.add_child(w)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var colony: Node = w.get_node("Colony")
+	var sm: ShipManager = colony.ship
+	var has_walk: bool = not WaterMap.pier_cells.is_empty() and bool(WaterMap.dock_plan.get("ok", false)) and sm.mode == ShipManager.Mode.PIER and sm.gangplank != null and not get_tree().get_nodes_in_group("pier_posts").is_empty()
+	_q("P1b", "the old fixed start keeps the generated boardwalk (%d cells), the dock plan, the gangplank and the ship that docks at it (pier mode) %s" % [WaterMap.pier_cells.size(), has_walk], has_walk)
+	w.get_parent().remove_child(w)
+	w.queue_free()
+
+
+# ======================================================================================================================================================================
+# WORLD 46: the PLAYER-DUG MINE ENTRANCE on a ROCKY MOUND (mine_site.gd, rocky_mound.gd, the order 'Dig mine entrance'). It runs in a LANDED world (LANDED=1: no mine, the rocky mounds instead) and starts with
+# no mine. R1 and R2 (letter g, makes its own worlds): every island (seeds 1 to 50) has at least 2 mounds with one near a landing site, none on a beach, the creek, the spring, an edge, a boulder or another
+# mound. M1 no mine at the start (the fixed start has a finished one on its first mound: letter f), M2 (= R3) the order takes only mounds and says why not on red, M3 only one mine, M4 the props are hauled
+# and the digging takes the expected time (pickaxe, one held item), M5 the entrance appears and the underground map is made (seed from island seed and cell), M6 the door transition, the lighting and
+# the daylight depth work at the new entrance, M7 the Dig mode and the Miner role say 'Build a mine entrance first' before it exists and work after, M8 cancelling releases the claims and keeps what was
+# delivered on the site, M9 another island / entrance gives a mine at another spot that works, R4 (= M5) the entrance replaces the mound, R5 (= M6 + M7) lighting, door and Dig arming at it, R6 the hover
+# text of a mound in both states. ONLY46=<letters a-g>.
+# ======================================================================================================================================================================
+
+func _self_check_world46() -> void:
+	var world: Node = get_parent()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if world.get("landing_site") == null or world.landing_site.is_empty() or colony == null:
+		_q("M1", "this world is not a landed one (run with LANDED=1)", false)
+		return
+	var only: String = OS.get_environment("ONLY46")
+	var quiet: Array = _c7_quiet_npcs(world, true)
+	for i in 6:
+		await get_tree().process_frame
+	_c45_prep(world)
+	if only == "" or only.contains("a"):
+		await _c46_before(world, colony)
+	if only == "" or only.contains("b"):
+		await _c46_dig(world, colony)
+	if only == "" or only.contains("c"):
+		await _c46_other(world, colony)
+	if only.contains("g"):
+		await _c46_islands()
+	if only.contains("f"):
+		await _c46_fixed()
+	if only == "":
+		_q("R3", "the order accepts only rocky mounds and gives the reasons (M2 %s) and only one mine at a time (M3 %s)" % [q_log.get("M2", false), q_log.get("M3", false)], bool(q_log.get("M2", false)) and bool(q_log.get("M3", false)))
+		_q("R4", "the finished entrance replaces the mound and the underground map is made (M5 %s)" % q_log.get("M5", false), bool(q_log.get("M5", false)))
+		_q("R5", "lighting, door transition and Dig arming work at the new entrance (M6 %s, M7a %s, M7b %s)" % [q_log.get("M6", false), q_log.get("M7a", false), q_log.get("M7b", false)], bool(q_log.get("M6", false)) and bool(q_log.get("M7a", false)) and bool(q_log.get("M7b", false)))
+	Engine.time_scale = 1.0
+	_c7_quiet_npcs(world, false, quiet)
+
+var _c46_hover1: String = ""
+
+func _c46_centre(cell: Vector2i) -> Vector2:
+	return Vector2(float(cell.x) * 32.0 + 16.0, float(cell.y) * 32.0 + 16.0)
+
+# ---- M1, M2, M7a: before any mine
+func _c46_before(world: Node, colony: Node) -> void:
+	var tree: SceneTree = get_tree()
+	var dm = tree.get_first_node_in_group("designation_mode")
+	var friend = colony.colonists[0]
+	var panel = friend.orders_panel
+	var ai = friend.order_ai
+	var no_mine: bool = tree.get_nodes_in_group("mine_entrances").is_empty() and (MineInterior.instance == null or not is_instance_valid(MineInterior.instance))
+	var mounds: int = WaterMap.mound_cells.size()
+	var mound_nodes: Array = tree.get_nodes_in_group("rocky_mounds").filter(func(n) -> bool: return n.get_parent() == world)
+	var no_old: bool = tree.get_nodes_in_group("hillsides").is_empty()
+	var faces: Array[Vector2i] = MineSite.valid_sites(tree)
+	_q("M1", "at the start of a game there is no mine: no entrance %s, no underground map %s; the island has %d rocky mounds (%d standing, no old hillside %s) and %d of them can take an entrance; the old fixed start has a finished mine on its first mound (letter f)" % [no_mine, MineInterior.instance == null, mounds, mound_nodes.size(), no_old, faces.size()], no_mine and mounds >= 2 and mound_nodes.size() == mounds and no_old and faces.size() >= 1)
+	# R6a: the hover text of a mound before there is a mine
+	var player0: Node2D = world.get_node("MainCharacter")
+	var first_mound: Node2D = null
+	for mn in mound_nodes:
+		if mn.cell == faces[0]:
+			first_mound = mn
+	_c46_hover1 = String(HoverNamesArt.hovered(tree, first_mound.hover_rect().get_center(), player0).get("text", "")) if first_mound != null else "(no mound)"
+	# M7a: the Dig button and the Miner role before the mine exists
+	friend.position = world.get_node("MainCharacter").position + Vector2(24, 8)
+	friend.waypoints.clear()
+	panel.open_for(friend)
+	await get_tree().process_frame
+	panel._start_task(&"dig")
+	var said_dig: String = _c41_say_watch()
+	await get_tree().process_frame
+	var armed_none: bool = not dm.armed and not dm.active
+	if panel.is_open:
+		panel.close()
+	friend.orders.set_stance(0, friend.position)
+	friend.orders.roles.clear()
+	friend.orders.toggle_role(&"miner")
+	var said_role: bool = await _c32_wait(func() -> bool: return ai.fail_text == MineJobs.NO_MINE_TEXT, 10.0)
+	panel.open_for(friend)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var summary: String = panel.dig_summary()
+	panel.close()
+	friend.orders.roles.clear()
+	ai.release_all(true)
+	_q("M7a", "no mine yet: the Dig button says '%s' and arms nothing %s; a Miner's line says '%s' %s and the panel '%s'" % [said_dig, armed_none, ai.fail_text, said_role, summary], said_dig == MineJobs.NO_MINE_TEXT and armed_none and said_role and summary == MineJobs.NO_MINE_TEXT)
+	# M2: the order and its reasons
+	var face: Vector2i = faces[0]
+	var good: Dictionary = dm.mine_choice(_c46_centre(face))
+	var right_half: Dictionary = dm.mine_choice(_c46_centre(face + Vector2i(1, 0)))
+	var beside: Dictionary = dm.mine_choice(_c46_centre(face + Vector2i(-2, 0)))
+	var grass: Dictionary = dm.mine_choice(WaterMap.landing_point())
+	# a house blueprint in front of the face: blocked
+	var in_front: Node2D = (load("res://scenes/Building.tscn") as PackedScene).instantiate()
+	in_front.building_type = load("res://assets/house_type.tres")
+	in_front.position = MineSite.origin_for(face) + Vector2(0, 40)
+	world.add_child(in_front, true)
+	await get_tree().process_frame
+	var blocked: Dictionary = dm.mine_choice(_c46_centre(face))
+	in_front.remove_from_group("buildings")
+	in_front.remove_from_group("build_blockers")
+	in_front.queue_free()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var refused_n: int = tree.get_nodes_in_group("mine_sites").size()
+	dm.start(friend, &"mine")
+	dm._apply_mine(Vector2(WaterMap.landing_point()))
+	var said_grass: String = _c41_say_watch()
+	var none_made: bool = tree.get_nodes_in_group("mine_sites").size() == refused_n
+	dm._apply_mine(_c46_centre(face))
+	var site: Node2D = null
+	for s in tree.get_nodes_in_group("mine_sites"):
+		site = s
+	var made: bool = site != null and site.site_cell == face and site.position == MineSite.origin_for(face)
+	var in_task: bool = made and friend.orders.task_of(&"build").get("blueprints", []).has(site)
+	var mode_over: bool = not dm.active
+	_q("M2", "the order 'Dig mine entrance': a good mound (%s) is green %s and so is its right half %s; the ground beside it says '%s'; open ground says '%s' (and a click there says '%s', nothing made %s); a house planned in front says '%s'; a click on the good mound made the blueprint on it %s and gave it to him as a build task %s, the mode is over %s" % [str(face), good["ok"], right_half["ok"] and right_half["cell"] == face, beside["text"], grass["text"], said_grass, none_made, blocked["text"], made, in_task, mode_over], bool(good["ok"]) and bool(right_half["ok"]) and right_half["cell"] == face and beside["text"] == MineSite.TEXT_MOUND and grass["text"] == MineSite.TEXT_MOUND and said_grass == MineSite.TEXT_MOUND and none_made and blocked["text"] == MineSite.TEXT_BLOCKED and made and in_task and mode_over)
+	# M3: only one
+	var avail: String = MineSite.availability(tree)
+	var again: Dictionary = dm.mine_choice(_c46_centre(WaterMap.mound_cells[WaterMap.mound_cells.size() - 1]))
+	panel.open_for(friend)
+	await get_tree().process_frame
+	panel._start_task(&"mine")
+	var said_one: String = _c41_say_watch()
+	var started_two: bool = dm.active
+	if dm.active:
+		dm.leave()
+	if panel.is_open:
+		panel.close()
+	_q("M3", "only one mine at a time: with the site planned the order says '%s', a click on another face says '%s', the button says '%s' and starts nothing %s" % [avail, again["text"], said_one, not started_two], avail == MineSite.TEXT_EXISTS and again["text"] == MineSite.TEXT_EXISTS and said_one == MineSite.TEXT_EXISTS and not started_two)
+	# the star flag is one constant
+	friend.orders.tasks.clear()
+
+# ---- M8, M4, M5, M6, M7b: a colonist hauls the props and digs it
+func _c46_dig(world: Node, colony: Node) -> void:
+	var tree: SceneTree = get_tree()
+	var friend = colony.colonists[0]
+	var ai = friend.order_ai
+	var dm = tree.get_first_node_in_group("designation_mode")
+	var site: Node2D = null
+	for s in tree.get_nodes_in_group("mine_sites"):
+		site = s
+	if site == null:
+		var cell: Vector2i = MineSite.first_site(tree)
+		site = MineSite.spawn(world, cell, false)
+	var cell_s: Vector2i = site.site_cell
+	var plank_cost: int = site.plank_cost
+	var logs_cost: int = int(site.materials_cost.get("log", 0))
+	# (the Storage stands near the site, so a trip with one plank is short)
+	var host_crate: Array = _c41_storage(world, MineSite.origin_for(cell_s) + Vector2(60, 110))
+	var host = host_crate[0]
+	host.add_planks(plank_cost + 2)
+	host.logs_stored = logs_cost + 1
+	var box = world.toolbox
+	var dur0: Array = box.durabilities(&"pickaxe")
+	var supply0: int = PlankGuard.free_planks(tree)
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	friend.orders.tasks.clear()
+	friend.orders.set_stance(0, friend.position)
+	friend.orders.ensure_task(&"build")["blueprints"].append(site)
+	set_time(day, 0.3)
+	Engine.time_scale = 6.0
+	# M8: partway (some planks delivered) he is taken off the job: his claims go, what was delivered stays on the site, nothing is refunded
+	var got_one: bool = await _c32_wait(func() -> bool: return site.planks_ready >= 1 and ai.work_job != null, 120.0)
+	print("M8 wait: got one plank on the site %s (job %s, state %s)" % [got_one, ai.work_job.describe() if ai.work_job != null else "-", str(friend.State.keys()[friend.state])])
+	var planks_stored_before: int = host.planks_stored
+	var delivered_before: int = site.planks_ready
+	friend.orders_panel.open_for(friend)
+	await get_tree().process_frame
+	friend.orders_panel._clear()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if friend.orders_panel.is_open:
+		friend.orders_panel.close()
+	var released: bool = ai.work_job == null and site.claimed_by == null and site.planks_reserved == 0 and ai.carrying.is_empty() and not ai.dragger.is_dragging()
+	var stays: bool = site.planks_ready == delivered_before and delivered_before >= 1 and host.planks_stored == planks_stored_before
+	var still_there: bool = is_instance_valid(site) and not site.is_queued_for_deletion() and friend.orders.tasks.is_empty()
+	_q("M8", "taken off the job after %d plank(s) were delivered: his job is over and the site has no claim and no reserved plank %s, the %d delivered plank(s) stay on the site %s and the Storage has the same %d (nothing refunded) %s, the site is still there %s" % [delivered_before, released, delivered_before, stays, host.planks_stored, host.planks_stored == planks_stored_before, still_there], released and stays and still_there)
+	# the order again: he goes on from what is there
+	friend.orders.ensure_task(&"build")["blueprints"].append(site)
+	var t_first_swing: float = -1.0
+	var t_dig_end: float = -1.0
+	var violations: int = 0
+	var held_pick: bool = false
+	var was_dig: bool = false
+	var t0: int = Time.get_ticks_msec()
+	var entrance_made: bool = false
+	while Time.get_ticks_msec() - t0 < 420000:
+		await get_tree().process_frame
+		if t_first_swing < 0.0 and is_instance_valid(site) and site.dig_count >= 1:
+			t_first_swing = float(Time.get_ticks_msec()) / 1000.0
+		if ai.tools.held != &"" and not ai.carrying.is_empty():
+			violations += 1
+		held_pick = held_pick or ai.tools.held == &"pickaxe"
+		if ai.work_job != null and ai.work_job.get("phase") == "dig":
+			was_dig = true
+		if not is_instance_valid(site) or site.is_queued_for_deletion():
+			if not tree.get_nodes_in_group("mine_entrances").is_empty():
+				t_dig_end = float(Time.get_ticks_msec()) / 1000.0
+				entrance_made = true
+				break
+	Engine.time_scale = 1.0
+	# (the times are real seconds at 6x: the game seconds are 6 times as many)
+	# (the time between the first blow and the last: DIG_HITS - 1 swings of one second at his efficiency)
+	var dig_game_s: float = (t_dig_end - t_first_swing) * 6.0 if entrance_made and t_first_swing > 0.0 else -1.0
+	var expect: float = 29.0 * 1.0 / (colony.friend_work_efficiency * friend.rest.efficiency())
+	# (he is no longer on a job that needs the pickaxe: it goes back into the toolbox)
+	await _c32_wait(func() -> bool: return ai.tools.held == &"" and ai.work_job == null, 60.0)
+	var spent_planks: bool = supply0 - PlankGuard.free_planks(tree) == plank_cost
+	var spent_logs: bool = host.logs_stored == 1
+	var dur1: Array = box.durabilities(&"pickaxe")
+	var worn: int = int(dur0[0]) - int(dur1[0]) if not dur0.is_empty() and not dur1.is_empty() else -1
+	var pick_back: bool = box.count_of(&"pickaxe") == 1 and ai.tools.held == &""
+	_q("M4", "the props were hauled by him (%d planks from the yard and the Storage, %d logs from the Storage: %d left there of %d) %s %s, the digging took %.0f game s between the first blow and the last (29 swings: %.0f at his efficiency, 30 s at full) %s, with the pickaxe in his hands %s and never two things at once (%d violations), the pickaxe wore %d and is back in the toolbox %s" % [plank_cost, logs_cost, host.logs_stored, logs_cost + 1, spent_planks, spent_logs, dig_game_s, expect, absf(dig_game_s - expect) < expect * 0.3 and dig_game_s > 0.0, held_pick, violations, worn, pick_back], entrance_made and spent_planks and spent_logs and was_dig and absf(dig_game_s - expect) < expect * 0.3 and held_pick and violations == 0 and worn == 3 * ToolWear.dig_wear() and pick_back)
+	# M5: the entrance
+	var entrance: Node2D = null
+	for e in tree.get_nodes_in_group("mine_entrances"):
+		entrance = e
+	var room: MineInterior = MineInterior.instance
+	var stands: bool = entrance != null and entrance.position == MineSite.origin_for(cell_s)
+	await get_tree().process_frame
+	var mound_nodes_left: Array = tree.get_nodes_in_group("rocky_mounds").filter(func(n) -> bool: return is_instance_valid(n) and not n.is_queued_for_deletion() and n.cell == cell_s)
+	var hill_left: bool = not WaterMap.mound_cells.has(cell_s) and mound_nodes_left.is_empty() and not WaterMap.is_mound_cell(cell_s + Vector2i(1, 0))
+	var seed_ok: bool = entrance != null and entrance.mine_seed == MineSite.seed_for(world.island_seed, cell_s) and room != null and room.seed_value == entrance.mine_seed
+	var made_map: bool = room != null and is_instance_valid(room) and entrance.interior == room and room.cols == 48 and room.rows == 32 and not room.layout.is_empty()
+	var site_gone: bool = tree.get_nodes_in_group("mine_sites").filter(func(n) -> bool: return not n.is_queued_for_deletion()).is_empty()
+	_q("M5", "when the digging was done the entrance stands on the mound's place %s (%s), the rocky mound is gone %s, the site is gone %s, and the underground map was made then %s from the seed %d = island seed %d + cell %s %s" % [stands, str(cell_s), hill_left, site_gone, made_map, entrance.mine_seed if entrance != null else -1, world.island_seed, str(cell_s), seed_ok], stands and hill_left and site_gone and made_map and seed_ok)
+	# R6: the hover text of a mound before (said earlier) and of the entrance after; another mound says only what it is
+	var player = world.get_node("MainCharacter")
+	var entrance_text: String = String(HoverNamesArt.hovered(tree, entrance.hover_rect().get_center(), player).get("text", "")) if entrance != null else ""
+	var other_text: String = "(no other mound)"
+	for mn in tree.get_nodes_in_group("rocky_mounds"):
+		if is_instance_valid(mn) and not mn.is_queued_for_deletion() and mn.get_parent() == world:
+			other_text = String(HoverNamesArt.hovered(tree, mn.hover_rect().get_center(), player).get("text", ""))
+			break
+	_q("R6", "the hover text of a rocky mound before a mine exists is '%s' (%s), the finished entrance says '%s' (%s), another mound then says '%s' (%s)" % [_c46_hover1, _c46_hover1 == RockyMound.HINT_TEXT, entrance_text, entrance_text == "Mine entrance", other_text, other_text == RockyMound.NAME_TEXT or other_text == "(no other mound)"], _c46_hover1 == RockyMound.HINT_TEXT and entrance_text == "Mine entrance" and (other_text == RockyMound.NAME_TEXT or other_text == "(no other mound)"))
+	# M6: the door, the light, the daylight
+	player.position = entrance.door_position() + Vector2(0, 6)
+	player.enter_mine_now(entrance)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var inside: bool = player.inside_building is MineEntrance and room.player_inside
+	var start_cell: Vector2i = room.door_start_cell()
+	var lit_door: bool = room.dark_gap(start_cell) == 0
+	var depth_ok: bool = absf(room.daylight_depth - 8.0) < 0.01
+	var deep: Vector2i = room.layout["chamber"].position
+	var far_dark: bool = true
+	for c in room.layout["corridor"]:
+		far_dark = far_dark and room.dark_gap(c) == 0
+	var cam: Node = get_tree().get_first_node_in_group("main_camera")
+	var tint: Node = get_tree().get_first_node_in_group("day_night_tint")
+	player.leave_mine_now()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var out: bool = not (player.inside_building is MineEntrance) and not room.player_inside
+	_q("M6", "the door transition at the new entrance: the player went in %s and came out %s; the doorway cell is lit by daylight %s, the daylight depth is %.0f cells %s, the corridor cells are lit %s" % [inside, out, lit_door, room.daylight_depth, depth_ok, far_dark], inside and out and lit_door and depth_ok and far_dark)
+	# M7b: the Dig mode and the Miner role work now
+	var panel = friend.orders_panel
+	friend.position = player.position + Vector2(24, 8)
+	friend.waypoints.clear()
+	friend.orders.set_stance(0, friend.position)
+	# (outside the mine, nothing marked: the button arms the mode now - before the mine it armed nothing)
+	panel.open_for(friend)
+	await get_tree().process_frame
+	panel._start_task(&"dig")
+	await get_tree().process_frame
+	var arrived_ok: bool = dm.armed
+	var said_after: String = "armed" if dm.armed else _c41_say_watch()
+	dm.disarm(false)
+	if dm.active:
+		dm.leave()
+	var cells: Array = _c41_front(room, 1, false)
+	if not cells.is_empty():
+		room.mark_cell(cells[0])
+	for t in friend.orders.tasks.duplicate():
+		friend.orders.tasks.erase(t)
+	friend.orders.roles.clear()
+	friend.orders.toggle_role(&"miner")
+	ai.release_all(true)
+	Engine.time_scale = 6.0
+	var seen: Array = [false]
+	var dug: bool = await _c32_wait(func() -> bool:
+		seen[0] = seen[0] or ai.in_mine()
+		return room.marks_count() == 0, 300.0)
+	var entered: bool = seen[0]
+	Engine.time_scale = 1.0
+	print("M7b: marks %d, job %s, held %s, fail '%s', in mine %s, state %s" % [room.marks_count(), ai.work_job.describe() if ai.work_job != null else "-", String(ai.tools.held), ai.fail_text, ai.in_mine(), str(friend.State.keys()[friend.state])])
+	var no_msg: bool = ai.fail_text != MineJobs.NO_MINE_TEXT
+	friend.orders.roles.clear()
+	ai.release_all(true)
+	_q("M7b", "with the mine there: the Dig button arms or starts the mode ('%s') %s, a Miner walked in through the new doorway %s and dug the marked cell %s without the 'Build a mine entrance first' message %s" % [said_after, arrived_ok, entered, dug, no_msg], arrived_ok and entered and dug and no_msg)
+
+# ---- M9: another island (another landing, other mounds) gives another mine, and it works
+func _c46_other(world: Node, colony: Node) -> void:
+	var tree: SceneTree = get_tree()
+	var a_entrance: Node2D = null
+	for e in tree.get_nodes_in_group("mine_entrances"):
+		a_entrance = e
+	if a_entrance == null:
+		var a_site = world.spawn_finished_mine()
+		for e in tree.get_nodes_in_group("mine_entrances"):
+			a_entrance = e
+	var a_cell: Vector2i = Vector2i(floori(a_entrance.position.x / 32.0) - 1, floori(a_entrance.position.y / 32.0) - 1)
+	var a_seed: int = a_entrance.mine_seed
+	var a_door: Vector2i = MineInterior.instance.layout["door_cell"]
+	var a_ore: int = int(MineInterior.instance.layout["ore_total"])
+	# (the first mine is put out of the way: the second world is a new game on another island)
+	a_entrance.remove_from_group("mine_entrances")
+	MineInterior.instance = null
+	var scene: PackedScene = load("res://scenes/lumberjack_test.tscn")
+	# (the search for an island goes on from the seed it is given: from the one after this world's it finds the next island that holds the guard rails)
+	var w2: Node = await LandingSites.landed_world(get_tree().root, scene, int(world.island_seed) + 1)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var colony2: Node = w2.get_node("Colony")
+	for i in 3:
+		await get_tree().process_frame
+	var no_mine_b: bool = tree.get_nodes_in_group("mine_entrances").filter(func(n) -> bool: return n.get_parent() == w2).is_empty()
+	var site_b: Node2D = w2.spawn_finished_mine()
+	await get_tree().process_frame
+	var b_entrance: Node2D = null
+	for e in tree.get_nodes_in_group("mine_entrances"):
+		if e.get_parent() == w2:
+			b_entrance = e
+	var b_ok: bool = b_entrance != null
+	var b_cell: Vector2i = Vector2i(floori(b_entrance.position.x / 32.0) - 1, floori(b_entrance.position.y / 32.0) - 1) if b_ok else Vector2i.ZERO
+	var b_seed: int = b_entrance.mine_seed if b_ok else -1
+	var room_b: MineInterior = MineInterior.instance
+	var works: bool = false
+	if b_ok:
+		var player_b = w2.get_node("MainCharacter")
+		player_b.position = b_entrance.door_position() + Vector2(0, 6)
+		player_b.enter_mine_now(b_entrance)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		works = player_b.inside_building is MineEntrance and room_b.player_inside and room_b.dark_gap(room_b.door_start_cell()) == 0 and int(room_b.layout["ore_total"]) > 0
+		player_b.leave_mine_now()
+		await get_tree().process_frame
+	# and two mounds of one island give two different mines (the seed is the island seed and the cell)
+	var f1: int = MineSite.seed_for(w2.island_seed, b_cell)
+	var f2: int = MineSite.seed_for(w2.island_seed, b_cell + Vector2i(1, 0))
+	_q("M9", "another landing on another island (seed %d, this one is %d) had no mine at the start %s and gets a finished one at %s (the first at %s) %s, a different mine (seed %d against %d) that works: in and out, the doorway lit, %d ore %s; two mounds of one island make two mines (seeds %d and %d) %s" % [w2.island_seed, world.island_seed, no_mine_b, str(b_cell), str(a_cell), b_cell != a_cell, b_seed, a_seed, int(room_b.layout["ore_total"]) if room_b != null else -1, works, f1, f2, f1 != f2], no_mine_b and b_ok and w2.island_seed != world.island_seed and b_seed != a_seed and works and f1 != f2)
+
+# ---- R1, R2: every island (seeds 1 to 50) has rocky mounds in the right places (preview worlds made here)
+func _c46_islands() -> void:
+	var bad1: PackedStringArray = []
+	var bad2: PackedStringArray = []
+	var counts: Dictionary = {}
+	var checked_cells: int = 0
+	for s in range(1, 51):
+		var w: Node = _c44_preview(s)
+		var mounds: Array = WaterMap.mound_cells.duplicate()
+		counts[mounds.size()] = int(counts.get(mounds.size(), 0)) + 1
+		var near: bool = false
+		for site in LandingSites.distinct(w.intro_sites):
+			if LandingSites.hills_distance(site["cell"]) <= 20.0:
+				near = true
+		var standing: int = get_tree().get_nodes_in_group("rocky_mounds").filter(func(n) -> bool: return n.get_parent() == w).size()
+		if mounds.size() < 2 or not near or standing != mounds.size():
+			bad1.append("seed %d: %d mounds (%d standing), near a site %s" % [w.island_seed, mounds.size(), standing, near])
+		var spring: Array = WaterMap.island.get("spring", [])
+		for i in mounds.size():
+			var m: Vector2i = mounds[i]
+			var cells: Array[Vector2i] = [m, m + Vector2i(1, 0), m + Vector2i(0, 1), m + Vector2i(1, 1)]
+			for c in cells:
+				checked_cells += 1
+				var why: String = ""
+				if WaterMap.kind_at_tile(c) != WaterMap.LAND:
+					why = "not dry land"
+				elif WaterMap.cell_near_ocean(c, 1):
+					why = "on a beach"
+				elif WaterMap.creek_tiles.has(c) or spring.has(c):
+					why = "in the creek or the spring"
+				elif not LandingSites.LAND_RECT.grow(-1).has_point(c):
+					why = "at the map's edge"
+				elif WaterMap.boulder_cells.has(c):
+					why = "on a boulder"
+				if why != "":
+					bad2.append("seed %d mound %s cell %s: %s" % [w.island_seed, str(m), str(c), why])
+			for j in i:
+				if (Vector2(m) - Vector2(mounds[j])).length() < 3.0:
+					bad2.append("seed %d: mounds %s and %s overlap or touch" % [w.island_seed, str(m), str(mounds[j])])
+			# a landing site's beach strip (and the ground in front of it) is never under a mound
+			for site in LandingSites.distinct(w.intro_sites):
+				var t: Vector2i = LandingSites.tangent(site["sea"])
+				for k in range(-2, 3):
+					var strip: Vector2i = site["cell"] + t * k
+					if strip == m or strip == m + Vector2i(1, 0):
+						bad2.append("seed %d: mound %s on the beach of the site %s" % [w.island_seed, str(m), str(site["cell"])])
+		_c44_free(w)
+		await get_tree().process_frame
+	_q("R1", "50 islands (seeds 1 to 50): each has at least 2 rocky mounds (counts %s) and one within 20 cells of a valid landing site, and they all stand in the world (failures: %s)" % [str(counts), str(bad1)], bad1.is_empty())
+	_q("R2", "the mounds' footprints and the cells in front of them (%d cells) are dry land, never on a beach, the creek, the spring, a map edge, a boulder, another mound or a landing site's beach (failures: %s)" % [checked_cells, str(bad2)], bad2.is_empty() and checked_cells > 0)
+
+# ---- M1b: the OLD fixed start has a finished mine on its first mound (a fixed world made here replaces the WaterMap data: letter f runs alone)
+func _c46_fixed() -> void:
+	var w: Node = (load("res://scenes/lumberjack_test.tscn") as PackedScene).instantiate()
+	get_tree().root.add_child(w)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var ent: Array = get_tree().get_nodes_in_group("mine_entrances").filter(func(n) -> bool: return n.get_parent() == w)
+	var mounds: Array = get_tree().get_nodes_in_group("rocky_mounds").filter(func(n) -> bool: return n.get_parent() == w)
+	var on_first: bool = ent.size() == 1 and ent[0].position == RockyMound.origin_for(w.fixed_mine_cell) and not WaterMap.mound_cells.has(w.fixed_mine_cell)
+	var ok: bool = on_first and mounds.size() == WaterMap.mound_cells.size() and mounds.size() >= 1 and MineSite.availability(get_tree()) == MineSite.TEXT_EXISTS
+	_q("M1b", "the old fixed start has a finished mine entrance (%d) standing where its first rocky mound was %s, and %d more mounds %s" % [ent.size(), on_first, mounds.size(), ok], ok)
+	w.get_parent().remove_child(w)
+	w.queue_free()
+
+
+# ======================================================================================================================================================================
+# WORLD 47: the CARGO of the rowboat and no starting house (voyage.gd, game_start.gd _unload_cargo, ship_manager.gd, opening_hints.gd). It runs in a LANDED world (LANDED=1: the world after the first landing: the
+# cargo unloaded, no house) and makes preview and real worlds of its own. Letter a (C1 boarding loads the friend, the toolbox and the crate, C2 the friend takes no orders aboard, C3 the cargo moves and bobs with the
+# boat at the same speed, C7 going back to the ship keeps the cargo aboard, C4 getting off unloads it on free ground near the player, C8 later trips carry only the player), b (C5 the crate and the toolbox hold what
+# they held, C6 the builder and the farmer use the toolbox and the crate, C9 no house, C10 the starting resources against a house, C11 sleeping outdoors, settler arrival and the letter with no house), f (C12 the old fixed
+# start keeps its setup, house included; it replaces the WaterMap data: it runs last). ONLY47=<letters a, b, f>.
+# ======================================================================================================================================================================
+
+var _c47_inv: Dictionary = {}
+
+func _self_check_world47() -> void:
+	var world: Node = get_parent()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if world.get("landing_site") == null or world.landing_site.is_empty() or colony == null:
+		_q("C1", "this world is not a landed one (run with LANDED=1)", false)
+		return
+	var only: String = OS.get_environment("ONLY47")
+	if only == "" or only.contains("a"):
+		await _c47_flow()
+	var quiet: Array = _c7_quiet_npcs(world, true)
+	for i in 6:
+		await get_tree().process_frame
+	_c45_prep(world)
+	if only == "" or only.contains("b"):
+		await _c47_world(world, colony)
+	if only.contains("c"):
+		await _c47_nohouse(world, colony, colony.colonists[0])
+	Engine.time_scale = 1.0
+	_c7_quiet_npcs(world, false, quiet)
+	if only == "" or only.contains("f"):
+		await _c47_fixed()
+
+# What the start holds, as counts: the planks, the saw blade, the basket, the seed bag's seeds, the bucket, the dough board, the iron ingots (on the ground and in a crate), the toolbox's tools.
+func _c47_inventory(w: Node) -> Dictionary:
+	var tree: SceneTree = get_tree()
+	var inv: Dictionary = {"planks": 0, "saw_blade": 0, "basket": 0, "seeds": 0, "bags": 0, "bucket": 0, "dough_board": 0, "iron_ingot": 0}
+	for pile in tree.get_nodes_in_group("plank_piles"):
+		if pile.get_parent() == w and not pile.is_queued_for_deletion():
+			inv["planks"] += int(pile.count)
+	for n in tree.get_nodes_in_group("saw_blades"):
+		if n.get_parent() == w and not n.is_queued_for_deletion():
+			inv["saw_blade"] += 1
+	for n in tree.get_nodes_in_group("baskets"):
+		if n.get_parent() == w and not n.is_queued_for_deletion():
+			inv["basket"] += 1
+	for n in tree.get_nodes_in_group("dough_boards"):
+		if n.get_parent() == w and not n.is_queued_for_deletion():
+			inv["dough_board"] += 1
+	for it in tree.get_nodes_in_group("ground_items"):
+		if it.get_parent() != w or it.is_queued_for_deletion():
+			continue
+		match it.kind:
+			&"seed_bag":
+				inv["bags"] += 1
+				inv["seeds"] += int(it.amount())
+			&"bucket":
+				inv["bucket"] += 1
+			&"iron_ingot":
+				inv["iron_ingot"] += 1
+	for crate in tree.get_nodes_in_group("crates"):
+		if crate.get_parent() == w and not crate.is_queued_for_deletion():
+			inv["basket"] += crate.count_of(&"basket")
+			inv["bucket"] += crate.count_of(&"bucket")
+			inv["dough_board"] += crate.count_of(&"dough_board")
+			inv["iron_ingot"] += crate.count_of(&"iron_ingot")
+			inv["bags"] += crate.bags.size()
+			for s in crate.bags:
+				inv["seeds"] += int(s)
+	var tools: Dictionary = {}
+	if w.toolbox != null:
+		for kind in [&"hammer", &"shovel", &"axe", &"hoe", &"sickle", &"fire_starter", &"pickaxe", &"torch"]:
+			tools[String(kind)] = w.toolbox.count_of(kind)
+	inv["tools"] = tools
+	return inv
+
+# ---- C1, C2, C3, C7, C4, C8: from the water to the shore with the cargo
+func _c47_flow() -> void:
+	var GP = load("res://scripts/ground_placement.gd")
+	var w0: Node = _c44_preview(11)
+	var v: Voyage = _c44_voyage_in(w0)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var seed_value: int = w0.island_seed
+	var trees: Array = w0.intro_trees
+	var distinct: Array = LandingSites.distinct(w0.intro_sites)
+	var site: Dictionary = distinct[0]
+	for s in distinct:
+		if s["sea"] == Vector2i(0, -1) or s["sea"] == Vector2i(0, 1):
+			site = s
+			break
+	var sea: Vector2 = Vector2(site["sea"])
+	var shore_c: Vector2 = site["point"]
+	var got: Array = []
+	v.landed.connect(func(s: Dictionary, st: Dictionary) -> void: got.append([s, st]))
+	v.ship.place(shore_c + sea * 6.0 * 32.0)
+	v.drop_anchor()
+	# before the first boarding the cargo is not in the boat
+	var before_ok: bool = v.cargo_state == Voyage.Cargo.SHIP and (v.boat.cargo_root == null or not v.boat.cargo_root.visible)
+	v.board_rowboat()
+	var loaded: bool = v.cargo_state == Voyage.Cargo.BOAT and v.boat.texture_path == Voyage.BOAT_LOADED_TEXTURE and (v.boat.cargo_root == null or not v.boat.cargo_root.visible)
+	_q("C1", "at the first 'Board rowboat' the friend, the toolbox and the crate are loaded: before it the cargo was on the ship %s, now the cargo is %s and the boat is drawn with %s (no stand-ins over it) %s" % [before_ok, "in the boat" if v.cargo_state == Voyage.Cargo.BOAT else "elsewhere", v.boat.texture_path.get_file(), loaded], before_ok and loaded)
+	# C2: nothing of the friend exists to be ordered, to be hungry or tired or to walk: he is not a colonist yet
+	var colonists_now: int = get_tree().get_nodes_in_group("colonists").filter(func(n) -> bool: return is_instance_valid(n) and n.get_parent() == w0).size()
+	var no_orders: bool = colonists_now == 0 and w0.get_node_or_null("Colony") == null and w0.get_node_or_null("GameClock") == null
+	_q("C2", "while he is aboard the friend is not a colonist (%d colonists in this world, no colony, no clock): nothing of him takes orders, ticks a need or paths %s" % [colonists_now, no_orders], no_orders)
+	# C3: the cargo moves and bobs with the boat, and rowing with it is as fast as before
+	var rel_ok: bool = true
+	var bobs: Dictionary = {}
+	var start_at: Vector2 = v.boat.pos
+	v.boat.place(v.ship.pos + Vector2(70.0, 6.0))
+	start_at = v.boat.pos
+	var best_dir: Vector2 = Vector2.RIGHT
+	for d in 8:
+		var dir: Vector2 = Vector2.from_angle(TAU * float(d) / 8.0)
+		var run: int = 0
+		while run < 30 and v.boat.is_clear(start_at + dir * float(run) * 4.0):
+			run += 1
+		if run >= 28:
+			best_dir = dir
+			break
+	v.test_dir = best_dir
+	var top: float = 0.0
+	for i in 24:
+		v._process(0.05)
+		top = maxf(top, v.boat.vel.length())
+		if v.boat.texture_path != Voyage.BOAT_LOADED_TEXTURE or v.boat.position != v.boat.pos.round() or v.boat.sprite.get_parent() != v.boat:
+			rel_ok = false
+	v.test_dir = Vector2.ZERO
+	var moved: float = v.boat.pos.distance_to(start_at)
+	for i in 80:
+		await get_tree().process_frame
+		await get_tree().create_timer(0.05).timeout
+		bobs[v.boat.sprite.offset.y] = true
+		if v.boat.texture_path != Voyage.BOAT_LOADED_TEXTURE:
+			rel_ok = false
+	var ratio: float = top / maxf(0.001, v.ship.max_speed)
+	_q("C3", "the cargo moves and bobs with the boat: it is part of the loaded picture in every frame %s (the boat moved %.0f px; the bob took %d heights); rowing with it reached %.1f px/s = %.2f of the ship's speed (ROWBOAT_SPEED_FACTOR %.2f, unchanged) %s" % [rel_ok, moved, bobs.size(), top, ratio, Voyage.ROWBOAT_SPEED_FACTOR, absf(ratio - Voyage.ROWBOAT_SPEED_FACTOR) < 0.02 and Voyage.ROWBOAT_SPEED_FACTOR == 0.4], rel_ok and moved > 15.0 and bobs.size() >= 2 and absf(ratio - 0.4) < 0.02 and Voyage.ROWBOAT_SPEED_FACTOR == 0.4)
+	# C7: back to the ship before getting off: nothing is unloaded, the cargo stays aboard
+	v.boat.place(v.ship.pos + Vector2(70.0, 6.0))
+	var back: bool = v.board_ship() and v.mode == Voyage.Mode.ABOARD
+	var still_aboard: bool = v.cargo_state == Voyage.Cargo.BOAT and v.boat.visible and v.boat.texture_path == Voyage.BOAT_LOADED_TEXTURE
+	var nothing_down: bool = get_tree().get_nodes_in_group("toolboxes").filter(func(n) -> bool: return n.get_parent() == w0).is_empty() and get_tree().get_nodes_in_group("crates").filter(func(n) -> bool: return n.get_parent() == w0).is_empty() and got.is_empty()
+	var again: bool = v.board_rowboat() and v.mode == Voyage.Mode.ROWING and v.cargo_state == Voyage.Cargo.BOAT and v.boat.texture_path == Voyage.BOAT_LOADED_TEXTURE
+	var once: bool = v.hint_log.filter(func(h: String) -> bool: return h.contains("into the rowboat with you")).size() == 1
+	_q("C7", "back at the ship before getting off: boarding the ship %s kept the cargo aboard (the tied boat still shows the loaded picture %s), nothing was unloaded (no toolbox or crate in the world, no landing %s); boarding again %s loads nothing twice (the loading line was said %s)" % [back, still_aboard, nothing_down, again, once], back and still_aboard and nothing_down and again and once)
+	# row to the shore and get off: the first time he gets off anywhere is the unloading
+	v.boat.place(v.ship.pos + Vector2(70.0, 6.0))
+	var water_point: Vector2 = shore_c + sea * 14.0
+	_c44_steer(v, water_point, func() -> bool: return bool(v.shore_check()["ok"]), 80.0)
+	v.get_off()
+	var emitted: bool = got.size() == 1
+	var state: Dictionary = got[0][1] if emitted else {}
+	var chosen: Dictionary = got[0][0] if emitted else {}
+	var cargo_flag: bool = emitted and bool(state.get("cargo", false)) and v.cargo_state == Voyage.Cargo.ASHORE and v.boat.texture_path == Voyage.BOAT_EMPTY_TEXTURE
+	_c44_free(w0)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	# the real world, as the Shell makes it
+	var w1: Node = _c44_landed(chosen, seed_value, trees, state)
+	# (the player stands ashore from the first frame; the friend is seen stepping out a frame or two later and walks up beside him)
+	var first_frame_colonists: int = get_tree().get_nodes_in_group("colonists").filter(func(n) -> bool: return is_instance_valid(n) and n.get_parent() == w1).size()
+	var friend_seen_at: int = -1
+	var friend_first_state: String = ""
+	var friend_first_dist: float = -1.0
+	for i in 12:
+		await get_tree().process_frame
+		var found: Array = get_tree().get_nodes_in_group("colonists").filter(func(n) -> bool: return is_instance_valid(n) and n.get_parent() == w1)
+		if friend_seen_at < 0 and not found.is_empty():
+			friend_seen_at = i + 1
+			friend_first_state = str(found[0].State.keys()[found[0].state])
+			friend_first_dist = found[0].position.distance_to(w1.get_node("MainCharacter").position)
+	await get_tree().create_timer(2.5).timeout
+	var player: Node2D = w1.get_node("MainCharacter")
+	var colony1: Node = w1.get_node("Colony")
+	var friend = colony1.colonists[0] if colony1.colonists.size() > 0 else null
+	var rv: Voyage = w1.get_node_or_null("Voyage")
+	var rep: Dictionary = w1.cargo_report
+	var spot: Vector2 = rep.get("spot", player.position)
+	var box: Node2D = w1.toolbox
+	var crate: Node2D = w1.start_crate
+	var inland: Vector2 = -Vector2(chosen["sea"])
+	var t: Vector2 = Vector2(LandingSites.tangent(chosen["sea"]))
+	var shore_cell: Vector2 = (Vector2(state["shore"]) + Vector2(0.5, 0.5)) * 32.0
+	var problems: PackedStringArray = []
+	for pair in [["toolbox", box, Vector2(26, 12)], ["crate", crate, Vector2(26, 14)]]:
+		var node: Node2D = pair[1]
+		if node == null:
+			problems.append("%s missing" % pair[0])
+			continue
+		# (about 3 cells; farther only when the cluster had to move as a whole: here the test's other world may stand on the first places)
+		if node.position.distance_to(spot) > (3.4 if rep.get("shift", Vector2i.ZERO) == Vector2i.ZERO and int(rep.get("side", 1)) == 1 else 5.0) * 32.0:
+			problems.append("%s %.0f px from the landing spot" % [pair[0], node.position.distance_to(spot)])
+		# (free ground: the place is clear of everything else, so the node is moved away for a moment)
+		var saved_at: Vector2 = node.position
+		node.position = Vector2(-4000.0, -4000.0)
+		var free_there: bool = GP.is_free(get_tree(), saved_at, pair[2], GP.MAP)
+		node.position = saved_at
+		if not free_there:
+			problems.append("%s not on free ground" % pair[0])
+		var cell: Vector2i = WaterMap.tile_of(node.position)
+		for d in [Vector2i(0, -1), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(1, 0)]:
+			if WaterMap.is_ocean(cell + d):
+				problems.append("%s on the water's edge cell" % pair[0])
+		var rel: Vector2 = node.position - shore_cell
+		if rel.dot(inland) < 150.0 and absf(rel.dot(t)) < 26.0:
+			problems.append("%s on the way from the beach inland" % pair[0])
+	if box != null and crate != null and box.position.distance_to(crate.position) < 24.0:
+		problems.append("toolbox and crate overlap")
+	var friend_beside: bool = friend != null and friend.position.distance_to(player.position) < 40.0
+	var friend_later: bool = first_frame_colonists == 0 and friend_seen_at >= 1 and friend != null
+	var boat_empty: bool = rv != null and rv.cargo_state == Voyage.Cargo.ASHORE and rv.boat.texture_path == Voyage.BOAT_EMPTY_TEXTURE and (rv.boat.cargo_root == null or not rv.boat.cargo_root.visible)
+	_q("C4", "getting off unloads everything: the signal carried the cargo %s; the player stands ashore on free ground, the friend steps ashore beside him a moment later (seen %d frames in, %s, %.0f px from him then and %.0f px at the end; nobody there at first %s) and the toolbox (%s) and the crate (%s) lie on free ground within about 3 cells of him, off the water's edge and off the way inland (problems: %s); the beached rowboat is empty afterwards %s" % [cargo_flag, friend_seen_at, friend_first_state, friend_first_dist, friend.position.distance_to(player.position) if friend != null else -1.0, first_frame_colonists == 0, str(box.position if box != null else "-"), str(crate.position if crate != null else "-"), str(problems), boat_empty], cargo_flag and problems.is_empty() and friend_beside and friend_later and boat_empty)
+	# C8: later trips carry only the player
+	var inv_before: Dictionary = _c47_inventory(w1)
+	player.position = rv.boat.pos + (sea * -1.0) * 36.0
+	var in_boat: bool = rv.board_beached_boat() == "" and rv.mode == Voyage.Mode.ROWING
+	var empty_aboard: bool = rv.boat.cargo_root == null or not rv.boat.cargo_root.visible
+	rv.ship.place(Vector2(state["ship_pos"]))
+	rv.boat.place(rv.ship.pos + Vector2(70.0, 6.0))
+	var tied: bool = rv.board_ship() and rv.mode == Voyage.Mode.ABOARD and (rv.boat.cargo_root == null or not rv.boat.cargo_root.visible)
+	var launched: bool = rv.board_rowboat() and rv.mode == Voyage.Mode.ROWING and (rv.boat.cargo_root == null or not rv.boat.cargo_root.visible) and rv.cargo_state == Voyage.Cargo.ASHORE
+	var same_world: bool = _c47_inventory(w1) == inv_before and w1.toolbox == box and w1.start_crate == crate
+	_q("C8", "later trips carry only the player: rowing the beached boat %s, tying it to the ship %s and taking it out again %s showed no cargo, loaded nothing (cargo is %s) and the toolbox, the crate and every starting resource stayed where they were %s" % [in_boat and empty_aboard, tied, launched, "ashore" if rv.cargo_state == Voyage.Cargo.ASHORE else "?", same_world], in_boat and empty_aboard and tied and launched and same_world)
+	for c in get_tree().get_nodes_in_group("colonists").duplicate():
+		if is_instance_valid(c) and c.get_parent() == w1:
+			c.remove_from_group("colonists")
+	_c44_free(w1)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+# ---- C5, C6, C9, C10, C11: the landed world itself
+func _c47_world(world: Node, colony: Node) -> void:
+	var tree: SceneTree = get_tree()
+	var friend = colony.colonists[0]
+	var inv: Dictionary = _c47_inventory(world)
+	_c47_inv = inv
+	var crate: Node2D = world.start_crate
+	var expect: Dictionary = {"planks": 2, "saw_blade": 1, "basket": 1, "seeds": 4, "bags": 1, "bucket": 1, "dough_board": 1, "iron_ingot": 3}
+	var same_as_list: bool = true
+	for k in expect:
+		if int(inv[k]) != int(expect[k]):
+			same_as_list = false
+	var tools_ok: bool = world.toolbox != null
+	var tool_list: PackedStringArray = []
+	if tools_ok:
+		for kind in world.starting_tools:
+			if world.toolbox.count_of(kind) != 1:
+				tools_ok = false
+			tool_list.append(String(kind))
+		if world.toolbox.count_of(&"torch") != world.starting_torches:
+			tools_ok = false
+	var in_crate: String = "ingots %d, seed bags %d (seeds %s)" % [crate.count_of(&"iron_ingot"), crate.bags.size(), str(crate.bags)] if crate != null else "no crate"
+	_q("C5", "the starting resources are exactly today's: %s (same as the list: %s); the crate holds %s and the rest lies in rows beside it (the crate takes only what a crate takes); the toolbox holds %s and %d torches %s; the old fixed start is compared in letter f" % [str({"planks": inv["planks"], "blade": inv["saw_blade"], "basket": inv["basket"], "seeds": inv["seeds"], "bucket": inv["bucket"], "dough_board": inv["dough_board"], "ingots": inv["iron_ingot"]}), same_as_list, in_crate, ", ".join(tool_list), world.starting_torches, tools_ok], same_as_list and tools_ok and crate != null and crate.count_of(&"iron_ingot") == 3 and crate.bags.size() == 1)
+	# C9: no house after landing; the Build menu has the House as normal
+	var houses: Array = tree.get_nodes_in_group("buildings").filter(func(b) -> bool: return is_instance_valid(b) and b.get_parent() == world and b.building_type != null and b.building_type.type_name == "House")
+	var cabin: Node = world.get_node_or_null("Cabin")
+	var mode: Node = world.get_node("BuildMode")
+	var house_type: BuildingType = load("res://assets/house_type.tres")
+	var in_menu: bool = mode.building_types.has(house_type)
+	var free_before: int = colony.free_houses()
+	var friend_unhoused: bool = friend.is_unhoused()
+	var spot: Vector2 = WaterMap.landing_point()
+	var placeable: Dictionary = {"ok": false, "text": "no open ground tried"}
+	var tried: int = 0
+	for ring in range(1, 9):
+		for k in 8:
+			var at: Vector2 = (WaterMap.landing_point() + Vector2.from_angle(TAU * float(k) / 8.0) * float(ring) * 36.0).round()
+			var r: Dictionary = mode.check_outdoor(house_type, at, false)
+			tried += 1
+			if bool(r.get("ok", false)):
+				spot = at
+				placeable = r
+				break
+		if bool(placeable.get("ok", false)):
+			break
+	print("C9 placing a house: %d places tried round the landing, first good one %s: %s" % [tried, str(spot), str(placeable)])
+	_q("C9", "after landing no house exists: houses %d, the scene's cabin is only a marker %s, free beds %d, the friend has no home %s; the Build menu lists the House %s (it needs the pit saw first, as it always did: '%s') and a House can be placed on open ground %s" % [houses.size(), cabin is Marker2D, free_before, friend_unhoused, in_menu, house_type.unlock_requirement, bool(placeable.get("ok", false))], houses.is_empty() and cabin is Marker2D and free_before == 0 and friend_unhoused and in_menu and bool(placeable.get("ok", false)))
+	# C10: the starting resources against one house and the tools to build it
+	var planks_have: int = int(inv["planks"])
+	var planks_need: int = house_type.plank_cost
+	var pit_planks: int = 2
+	var hits: int = house_type.BUILD_HITS
+	var have_hammer: bool = int(_c47_inv["tools"]["hammer"]) == 1
+	var have_shovel: bool = int(_c47_inv["tools"]["shovel"]) == 1
+	var have_axe: bool = int(_c47_inv["tools"]["axe"]) == 1
+	print("NOTE C10: a House costs %d planks and %d hammer hits; the start has %d planks (the pit saw takes %d of them and the saw blade first) and a hammer %s, a shovel %s, an axe %s: SHORT by %d planks, which the pit saw makes from logs (nothing was changed)" % [planks_need, hits, planks_have, pit_planks, have_hammer, have_shovel, have_axe, planks_need - planks_have])
+	_q("C10", "one house costs %d planks + %d hammer hits; the start holds %d planks (the first %d are kept for the pit saw with the blade), so %d planks short - they are sawn from logs at the pit saw as in the old opening; the tools are all there (hammer %s, shovel %s, axe %s); the amounts are unchanged from today's %s" % [planks_need, hits, planks_have, pit_planks, maxi(0, planks_need - planks_have), have_hammer, have_shovel, have_axe, same_as_list], have_hammer and have_shovel and have_axe and same_as_list)
+	await _c47_nohouse(world, colony, friend)
+	# (last: it builds a pier, and with a pier the ships dock instead of anchoring)
+	await _c47_users(world, colony, friend)
+
+# ---- C6: the toolbox and the crate are used as normal after landing
+func _c47_users(world: Node, colony: Node, friend) -> void:
+	var tree: SceneTree = get_tree()
+	var crate: Node2D = world.start_crate
+	# the builder uses the toolbox (the hammer) and the planks, the farmer finds the seed bag in the crate, the player can open both
+	var player: Node2D = world.get_node("MainCharacter")
+	var inter: Node = player.get_node("Interaction")
+	player.position = world.toolbox.position + Vector2(0, 22)
+	var kinds_near: Array = []
+	for c in inter._all_candidates():
+		kinds_near.append(String(c["kind"]))
+	var toolbox_opens: bool = kinds_near.has("toolbox_open")
+	player.position = crate.position + Vector2(0, 22)
+	kinds_near = []
+	for c in inter._all_candidates():
+		kinds_near.append(String(c["kind"]))
+	var crate_opens: bool = kinds_near.has("crate_use")
+	var farmer_sees_bag: bool = load("res://scripts/farm_jobs.gd").bag_exists(tree, friend.order_ai)
+	var site: Dictionary = Pier.first_site(tree, 5, WaterMap.landing_point())
+	var blueprint = Pier.spawn(world, site["shore"], site["dir"], 4, false)
+	var host_crate: Array = _c41_storage(world, WaterMap.landing_point() + Vector2(0, -60))
+	var host = host_crate[0]
+	host.add_planks(blueprint.plank_cost + 2)
+	host.logs_stored = int(blueprint.materials_cost["log"]) + 1
+	var box: Node2D = world.toolbox
+	_c41_set_role(friend, &"builder", WaterMap.landing_point() + Vector2(20, 20))
+	set_time(day, 0.3)
+	Engine.time_scale = 6.0
+	var took_hammer: Array = [false]
+	var built: bool = await _c32_wait(func() -> bool:
+		if friend.order_ai.tools.held == &"hammer":
+			took_hammer[0] = true
+		return blueprint.state == blueprint.State.BUILT, 420.0)
+	Engine.time_scale = 1.0
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	await _c32_wait(func() -> bool: return friend.order_ai.tools.held == &"" and box.count_of(&"hammer") == 1, 60.0)
+	var hammer_back: bool = box.count_of(&"hammer") == 1
+	_q("C6", "after landing the toolbox and the crate are used as normal: E at the toolbox offers 'Open' %s and at the crate 'Use' %s; a Farmer would find the seed bag (it is only in the crate) %s; a Builder took the hammer out of the toolbox %s, built the 4-cell pier from the Storage's planks and logs %s and put the hammer back into the toolbox %s" % [toolbox_opens, crate_opens, farmer_sees_bag, took_hammer[0], built, hammer_back], toolbox_opens and crate_opens and farmer_sees_bag and took_hammer[0] and built and hammer_back)
+
+# ---- C11: sleeping outdoors, settler arrival and the letter with no house
+func _c47_nohouse(world: Node, colony: Node, friend) -> void:
+	var tree: SceneTree = get_tree()
+	var sm: ShipManager = colony.ship
+	# the friend has no house: at night he sleeps outdoors
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	friend.hunger.value = 100.0
+	friend.rest.value = 18.0
+	_c7_ready(friend, WaterMap.landing_point() + Vector2(30, 40))
+	set_time(day, 0.93)
+	Engine.time_scale = 6.0
+	var slept: bool = await _c32_wait(func() -> bool: return friend.state == friend.State.SLEEPING_OUTSIDE or friend.state == friend.State.ON_BED, 120.0)
+	var outdoors: bool = friend.state == friend.State.SLEEPING_OUTSIDE
+	friend.rest.value = 100.0
+	set_time(day, 0.3)
+	await _c32_wait(func() -> bool: return friend.state != friend.State.SLEEPING_OUTSIDE, 60.0)
+	# a ship with no free house: the rowboat brings nobody and the letter says so
+	var before: int = colony.colonists.size()
+	var settlers0: int = sm.settlers_total
+	var free0: int = colony.free_houses()
+	_c45_visit(sm, [&"farmer", &"cook", &"carpenter"])
+	await _c32_wait(func() -> bool: return sm.visit_ready, 90.0)
+	var letter: Dictionary = sm.current_letter()
+	var says: bool = not letter.is_empty() and String(letter["body"]).contains("no free house") and String(letter["body"]).contains("cannot dock without a pier")
+	var none_listed: bool = sm._to_land.is_empty()
+	var hud47: Node = tree.get_first_node_in_group("ship_hud")
+	if hud47 != null and hud47.panel.is_open:
+		hud47.panel.close()
+	for i in 150:
+		await get_tree().process_frame
+	var nobody: bool = colony.colonists.size() == before and sm.settlers_total == settlers0
+	await _c32_wait(func() -> bool: return sm.state == ShipManager.State.AWAY, 200.0)
+	# the same with a free house: one settler comes and the letter has no such line
+	var extra: int = 0
+	while colony.free_houses() < 1 and extra < 6:
+		_c9_house(world, WaterMap.landing_point() + Vector2(float(extra) * 90.0 - 100.0, 120.0))
+		colony._assign_colonists()
+		extra += 1
+	var free1: int = colony.free_houses()
+	var before2: int = colony.colonists.size()
+	_c45_visit(sm, [&"farmer", &"cook"])
+	await _c32_wait(func() -> bool: return sm.visit_ready, 90.0)
+	var letter2: Dictionary = sm.current_letter()
+	var plain: bool = not letter2.is_empty() and not String(letter2["body"]).contains("no free house")
+	print("C11 letters: first '%s' ... second '%s'" % [String(letter.get("body", "")).right(260), String(letter2.get("body", "")).right(200)])
+	await _c32_wait(func() -> bool: return sm.settlers_total > settlers0, 40.0)
+	for i in 90:
+		await get_tree().process_frame
+	var one: bool = colony.colonists.size() == before2 + 1
+	if hud47 != null and hud47.panel.is_open:
+		hud47.panel.close()
+	Engine.time_scale = 1.0
+	_q("C11", "with no house: at night the friend slept outdoors %s (asleep %s); a ship with no free house (%d): the NPC rowboat brought nobody %s, the letter says there is no free house %s and lists nobody to land %s; with a free house (%d) one settler came %s and the letter does not say it %s" % [outdoors, slept, free0, nobody, says, none_listed, free1, one, plain], slept and outdoors and nobody and says and none_listed and one and plain)
+
+# ---- C12: the OLD fixed start keeps its setup (a fixed world made here replaces the WaterMap data: it runs last)
+func _c47_fixed() -> void:
+	var w: Node = (load("res://scenes/lumberjack_test.tscn") as PackedScene).instantiate()
+	get_tree().root.add_child(w)
+	for i in 8:
+		await get_tree().process_frame
+	var inv: Dictionary = _c47_inventory(w)
+	var cabin: Node = w.get_node_or_null("Cabin")
+	var house_ok: bool = cabin != null and not (cabin is Marker2D) and cabin.state == cabin.State.BUILT and cabin.building_type.type_name == "House"
+	var yard_ok: bool = w.start_yard.size() == 9 and w.start_crate == null and w.vessel_state.is_empty()
+	var same: bool = true
+	for k in ["planks", "saw_blade", "basket", "seeds", "bags", "bucket", "dough_board", "iron_ingot"]:
+		if int(inv[k]) != int(_c47_inv.get(k, -1)):
+			same = false
+	var tools_same: bool = str(inv["tools"]) == str(_c47_inv.get("tools", {}))
+	_q("C12", "the old fixed start keeps its setup: the finished house stands %s, the starting yard lies on the ground (%d things, no crate) %s, the toolbox is beside it; its resources and tools equal those the voyage's crate and toolbox hold: %s / %s (%s)" % [house_ok, w.start_yard.size(), yard_ok, same, tools_same, str(inv)], house_ok and yard_ok and same and tools_same)
+	w.get_parent().remove_child(w)
+	w.queue_free()
+
+
+# ======================================================================================================================================================================
+# WORLD 48: the rowboat's ART (voyage.gd ART_FILES, _boat_look). A1 the loaded state is drawn with rowboat_loaded.png, A2 no stand-in cargo over it, A3 the first 'Get off' switches the picture at once (no
+# flicker, no frame with two), A4 the boat does not move or change size or footprint when the picture changes, A5 flipping, A6 a missing file falls back with one warning, A7 the other art that exists is
+# used. It makes its own worlds.
+# ======================================================================================================================================================================
+
+# The pictures a boat shows now: the paths of its sprite's texture and the number of things drawn (visible children).
+func _c48_look(v: Voyage) -> Dictionary:
+	var shown: int = 0
+	for c in v.boat.get_children():
+		if c is CanvasItem and (c as CanvasItem).visible:
+			shown += 1
+	var tex: Texture2D = v.boat.sprite.texture
+	return {"path": tex.resource_path if tex != null else "", "drawn": shown, "props": v.boat.cargo_root != null and v.boat.cargo_root.visible}
+
+func _self_check_world48() -> void:
+	Voyage.art_override = {}
+	Voyage.art_warnings.clear()
+	var w0: Node = _c44_preview(11)
+	var v: Voyage = _c44_voyage_in(w0)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var seed_value: int = w0.island_seed
+	var trees: Array = w0.intro_trees
+	var site: Dictionary = LandingSites.distinct(w0.intro_sites)[0]
+	for s in LandingSites.distinct(w0.intro_sites):
+		if s["sea"].x == 0:
+			site = s
+			break
+	var sea: Vector2 = Vector2(site["sea"])
+	var shore_c: Vector2 = site["point"]
+	var got: Array = []
+	v.landed.connect(func(s: Dictionary, st: Dictionary) -> void: got.append([s, st]))
+	v.ship.place(shore_c + sea * 6.0 * 32.0)
+	v.drop_anchor()
+	var tied_before: Dictionary = _c48_look(v)
+	v.board_rowboat()
+	var at_board: Dictionary = _c48_look(v)
+	var loaded_ok: bool = at_board["path"] == Voyage.BOAT_LOADED_TEXTURE and v.boat.texture_path == Voyage.BOAT_LOADED_TEXTURE
+	var sample: Dictionary = {"paths": {}, "drawn": {}, "props": false}
+	var watch := func() -> void:
+		var look: Dictionary = _c48_look(v)
+		sample["paths"][look["path"]] = true
+		sample["drawn"][look["drawn"]] = true
+		sample["props"] = sample["props"] or look["props"]
+	for i in 30:
+		await get_tree().process_frame
+		watch.call()
+	# back to the ship and out again: still loaded
+	v.boat.place(v.ship.pos + Vector2(70.0, 6.0))
+	v.board_ship()
+	var tied_loaded: Dictionary = _c48_look(v)
+	for i in 10:
+		await get_tree().process_frame
+		watch.call()
+	v.board_rowboat()
+	watch.call()
+	# an aseprite json beside a picture would animate it
+	var anim: Dictionary = Voyage.read_anim('{"frames":[{"frame":{"x":0,"y":0,"w":64,"h":64},"duration":200},{"frame":{"x":64,"y":0,"w":64,"h":64},"duration":200},{"frame":{"x":128,"y":0,"w":64,"h":64},"duration":120}],"meta":{"frameTags":[{"name":"idle","from":0,"to":1},{"name":"rowing","from":2,"to":2}]}}')
+	var anim_ok: bool = anim.has("idle") and anim.has("rowing") and anim["idle"].size() == 2 and anim["rowing"].size() == 1
+	var no_json: bool = not FileAccess.file_exists(Voyage.BOAT_LOADED_TEXTURE.get_basename() + ".json")
+	_q("A1", "the loaded state uses %s: before boarding the tied boat showed %s, at 'Board rowboat' it is the loaded picture %s, and it still is after going back to the ship (%s) %s (a .json beside it would animate it with tags idle / rowing: reader %s; there is none now %s: the code bob is used)" % [Voyage.BOAT_LOADED_TEXTURE.get_file(), String(tied_before["path"]).get_file(), loaded_ok, String(tied_loaded["path"]).get_file(), tied_loaded["path"] == Voyage.BOAT_LOADED_TEXTURE, anim_ok, no_json], tied_before["path"] == Voyage.BOAT_EMPTY_TEXTURE and loaded_ok and tied_loaded["path"] == Voyage.BOAT_LOADED_TEXTURE and anim_ok)
+	_q("A2", "no stand-in cargo is drawn over it: over %s frames while loaded the boat drew %s thing(s), pictures %s, stand-in props ever shown %s" % ["41", str(sample["drawn"].keys()), str(sample["paths"].keys().map(func(p: String) -> String: return p.get_file())), sample["props"]], sample["drawn"].keys() == [1] and sample["paths"].keys() == [Voyage.BOAT_LOADED_TEXTURE] and not sample["props"] and not at_board["props"] and at_board["drawn"] == 1)
+	# A4: the same spot, the three pictures: nothing moves or grows
+	v.boat.place(shore_c + sea * 20.0)
+	var rows: PackedStringArray = []
+	var a4_ok: bool = true
+	var first_sprite_at: Vector2 = Vector2.INF
+	var first_check: String = ""
+	for path in [Voyage.BOAT_LOADED_TEXTURE, Voyage.BOAT_CREW_TEXTURE, Voyage.BOAT_EMPTY_TEXTURE]:
+		var node_before: Vector2 = v.boat.position
+		v.boat.set_texture(path)
+		var used: Rect2i = v.boat.sprite.texture.get_image().get_used_rect()
+		var foot: Vector2 = v.boat.sprite.position + Vector2(used.position.x + used.size.x / 2, used.end.y)
+		var check: String = str(v.shore_check())
+		if first_sprite_at == Vector2.INF:
+			first_sprite_at = v.boat.sprite.position
+			first_check = check
+		var same: bool = v.boat.position == node_before and v.boat.sprite.position == first_sprite_at and foot == Vector2.ZERO and v.boat.sprite.scale == Vector2.ONE and v.boat.sprite.texture_filter == CanvasItem.TEXTURE_FILTER_NEAREST and v.boat.sprite.position == v.boat.sprite.position.round() and v.boat.z_index == 0 and check == first_check and v.boat.half_w == 14.0 and v.boat.up == 6.0 and v.boat.down == 1.0
+		a4_ok = a4_ok and same
+		rows.append("%s: node %s, sprite %s, foot %s, %s" % [path.get_file(), str(v.boat.position), str(v.boat.sprite.position), str(foot), same])
+	v._boat_look()
+	_q("A4", "switching the picture moves nothing (one anchor: the bottom-centre of what is drawn on the node, which is the y-sort point; scale 1, nearest, whole pixels; the same footprint 14 / 6 / 1 and the same 'Get off' answer): %s" % "; ".join(rows), a4_ok)
+	# A5: flipping
+	var flips: PackedStringArray = []
+	var a5_ok: bool = true
+	for path in [Voyage.BOAT_LOADED_TEXTURE, Voyage.BOAT_CREW_TEXTURE]:
+		v.boat.set_texture(path)
+		v.boat.place(v.ship.pos + Vector2(70.0, 30.0))
+		v.boat.step(0.2, Vector2(1.0, 0.0))
+		for i in 12:
+			v.boat.step(0.05, Vector2(1.0, 0.0))
+		var east_ok: bool = v.boat.east and v.boat.scale == Vector2(-1.0, 1.0)
+		for i in 30:
+			v.boat.step(0.05, Vector2(-1.0, 0.0))
+		var west_ok: bool = not v.boat.east and v.boat.scale == Vector2(1.0, 1.0)
+		a5_ok = a5_ok and east_ok and west_ok
+		flips.append("%s east mirrored %s, west as drawn %s" % [path.get_file(), east_ok, west_ok])
+	v._boat_look()
+	_q("A5", "the boat flips the same way whatever the picture: %s" % "; ".join(flips), a5_ok)
+	# A3: the first 'Get off' switches at once
+	v.boat.place(v.ship.pos + Vector2(70.0, 6.0))
+	_c44_steer(v, shore_c + sea * 14.0, func() -> bool: return bool(v.shore_check()["ok"]), 80.0)
+	var just_before: Dictionary = _c48_look(v)
+	v.get_off()
+	var just_after: Dictionary = _c48_look(v)
+	var emitted: bool = got.size() == 1
+	var state: Dictionary = got[0][1] if emitted else {}
+	var chosen: Dictionary = got[0][0] if emitted else {}
+	_c44_free(w0)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var w1: Node = _c44_landed(chosen, seed_value, trees, state)
+	for i in 10:
+		await get_tree().process_frame
+	var rv: Voyage = w1.get_node("Voyage")
+	var beached: Dictionary = _c48_look(rv)
+	var player: Node2D = w1.get_node("MainCharacter")
+	player.position = rv.boat.pos + (sea * -1.0) * 36.0
+	rv.board_beached_boat()
+	var crew_now: Dictionary = _c48_look(rv)
+	var after_paths: Dictionary = {}
+	var after_drawn: Dictionary = {}
+	for i in 30:
+		await get_tree().process_frame
+		var look: Dictionary = _c48_look(rv)
+		after_paths[look["path"]] = true
+		after_drawn[look["drawn"]] = true
+	var a3_ok: bool = just_before["path"] == Voyage.BOAT_LOADED_TEXTURE and just_after["path"] == Voyage.BOAT_EMPTY_TEXTURE and just_after["drawn"] == 1 and beached["path"] == Voyage.BOAT_EMPTY_TEXTURE and beached["drawn"] == 1 and crew_now["path"] == Voyage.BOAT_CREW_TEXTURE and crew_now["drawn"] == 1 and after_paths.keys() == [Voyage.BOAT_CREW_TEXTURE] and after_drawn.keys() == [1]
+	_q("A3", "after the first 'Get off' the switch is made in the same call: %s before, %s at once after it (the beached boat, %d thing drawn), %s in the real world, and boarding it shows %s at once and in each of 30 frames %s" % [String(just_before["path"]).get_file(), String(just_after["path"]).get_file(), just_after["drawn"], String(beached["path"]).get_file(), String(crew_now["path"]).get_file(), after_paths.keys() == [Voyage.BOAT_CREW_TEXTURE]], a3_ok)
+	# A7: the other art that exists is used
+	var npc: Node = w1.get_node("Colony").ship.rowboat
+	var npc_path: String = npc._sprite.texture.resource_path if npc != null and npc._sprite != null else "(drawn)"
+	var crate_has: bool = ResourceLoader.exists(Voyage.CRATE_TEXTURE)
+	var crate_path: String = w1.start_crate.sprite.texture.resource_path
+	var mound_path: String = "(no mound)"
+	for m in get_tree().get_nodes_in_group("rocky_mounds"):
+		if m.get_parent() == w1 and m._sprite != null:
+			mound_path = m._sprite.texture.resource_path
+	for c in get_tree().get_nodes_in_group("colonists").duplicate():
+		if is_instance_valid(c) and c.get_parent() == w1:
+			c.remove_from_group("colonists")
+	_c44_free(w1)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	# (crate.png, when it exists, is what the starting crate shows: tried with another picture standing in for the file)
+	Voyage.art_override = {"crate": "res://sprites/toolbox.png"}
+	var w2: Node = _c44_landed(chosen, seed_value, trees, state)
+	for i in 8:
+		await get_tree().process_frame
+	var stand_crate: String = w2.start_crate.sprite.texture.resource_path
+	Voyage.art_override = {}
+	for c in get_tree().get_nodes_in_group("colonists").duplicate():
+		if is_instance_valid(c) and c.get_parent() == w2:
+			c.remove_from_group("colonists")
+	_c44_free(w2)
+	await get_tree().process_frame
+	var crate_expected: String = Voyage.CRATE_TEXTURE if crate_has else "res://sprites/closed_crate.png"
+	_q("A7", "the other art: the beached boat is %s, the supply ship's rowboat is %s, the rocky mound is %s; crate.png %s, so the starting crate shows %s (and a picture put in its place is used: %s)" % [String(beached["path"]).get_file(), npc_path.get_file(), mound_path.get_file(), "exists" if crate_has else "does not exist", crate_path.get_file(), stand_crate.get_file()], beached["path"] == Voyage.BOAT_EMPTY_TEXTURE and npc_path == Voyage.BOAT_EMPTY_TEXTURE and mound_path == "res://sprites/rocky_mound.png" and crate_path == crate_expected and stand_crate == "res://sprites/toolbox.png")
+	# A6: missing files
+	Voyage.art_override = {"loaded": "res://sprites/_no_loaded.png"}
+	Voyage.art_warnings.clear()
+	var w3: Node = _c44_preview(11)
+	var f: Voyage = _c44_voyage_in(w3)
+	await get_tree().process_frame
+	f.ship.place(shore_c + sea * 6.0 * 32.0)
+	f.drop_anchor()
+	for i in 3:
+		f.board_rowboat()
+		await get_tree().process_frame
+		f.boat.place(f.ship.pos + Vector2(70.0, 6.0))
+		f.board_ship()
+		await get_tree().process_frame
+	f.board_rowboat()
+	var fall: Dictionary = _c48_look(f)
+	var names: PackedStringArray = []
+	if f.boat.cargo_root != null:
+		for c in f.boat.cargo_root.get_children():
+			names.append(String(c.name))
+	var loaded_warnings: int = Voyage.art_warnings.filter(func(s: String) -> bool: return s.contains("_no_loaded.png")).size()
+	_c44_free(w3)
+	await get_tree().process_frame
+	Voyage.art_override = {"loaded": "res://sprites/_no_loaded.png", "crew": "res://sprites/_no_crew.png", "empty": "res://sprites/_no_empty.png", "crate": "res://sprites/_no_crate.png"}
+	Voyage.art_warnings.clear()
+	var w4: Node = _c44_preview(11)
+	var g: Voyage = _c44_voyage_in(w4)
+	await get_tree().process_frame
+	g.ship.place(shore_c + sea * 6.0 * 32.0)
+	g.drop_anchor()
+	g.board_rowboat()
+	for i in 10:
+		await get_tree().process_frame
+	var bare: bool = g.mode == Voyage.Mode.ROWING and g.boat.sprite.texture == null and g.boat.is_boat and g.boat.visible
+	var each_once: bool = Voyage.art_warnings.size() == 4
+	var all_said: int = Voyage.art_warnings.size()
+	_c44_free(w4)
+	await get_tree().process_frame
+	Voyage.art_override = {}
+	Voyage.art_warnings.clear()
+	_q("A6", "a missing file falls back with one warning: without rowboat_loaded.png the loaded boat shows %s with the stand-in cargo %s (%s), and the file was warned %d time(s) in all that boarding; with all four files missing nothing crashes, the boat is drawn from shapes %s and there are %d warnings, one for each file %s" % [String(fall["path"]).get_file(), fall["props"], str(names), loaded_warnings, bare, all_said, each_once], fall["path"] == Voyage.BOAT_CREW_TEXTURE and fall["props"] and names == PackedStringArray(["Friend", "Crate", "Toolbox"]) and loaded_warnings == 1 and bare and each_once)
+
+
+# ======================================================================================================================================================================
+# WORLD 49: the starting goods and the pit saw (game_start.gd _unload_cargo / cluster_layout, crate.gd, opening_hints.gd). It runs in a LANDED world (LANDED=1). D1 the crate holds everything but the planks and
+# the blade, D2 those two come ashore loose at the first 'Get off', D3 the cluster is tidy, D4 it moves as a whole when cells are taken, D5 the blade serves a pit saw built later, D6 no pit saw blueprint
+# after landing, D7 the pit saw is placed from the Build menu and built, D8 the Sawyer role and the job board without one, D9 the hint once, D10 the old fixed start keeps its setup (it replaces the WaterMap
+# data: it runs last). The order is D1, D3, D4, D6, D8, D9, D7, D5, then D2 (its own worlds), D10.
+# ======================================================================================================================================================================
+
+# The cargo cluster's four nodes in a world.
+func _c49_cargo(w: Node) -> Dictionary:
+	var out: Dictionary = {"crate": w.start_crate, "toolbox": w.toolbox, "planks": null, "blade": null}
+	for p in get_tree().get_nodes_in_group("plank_piles"):
+		if p.get_parent() == w and not p.is_queued_for_deletion():
+			out["planks"] = p
+	for b in get_tree().get_nodes_in_group("saw_blades"):
+		if b.get_parent() == w and not b.is_queued_for_deletion():
+			out["blade"] = b
+	return out
+
+# What is wrong with a layout for a landing at `edge`: [] when it is tidy.
+func _c49_layout_faults(w: Node, layout: Dictionary, edge: Vector2i, sea: Vector2i) -> PackedStringArray:
+	var faults: PackedStringArray = []
+	var inland: Vector2i = -sea
+	var along: Vector2i = LandingSites.tangent(sea)
+	var side: int = int(layout["side"])
+	var shift: Vector2i = layout["shift"]
+	for item in w.CLUSTER:
+		var name: String = item[0]
+		var cell: Vector2i = layout["cells"][name]
+		var rel: Vector2i = cell - edge
+		var off := Vector2i((rel.x * along.x + rel.y * along.y) * side, rel.x * inland.x + rel.y * inland.y)
+		if off != (item[1] as Vector2i) + shift:
+			faults.append("%s not in the pattern (%s for %s)" % [name, str(off), str((item[1] as Vector2i) + shift)])
+		if off.x < 1:
+			faults.append("%s on the way inland" % name)
+		if WaterMap.cell_near_ocean(cell, 1) or WaterMap.kind_at_tile(cell) != WaterMap.LAND:
+			faults.append("%s at the water's edge" % name)
+		if WaterMap.tile_of(layout["spots"][name]) != cell:
+			faults.append("%s outside its cell" % name)
+	var used: Dictionary = {}
+	for name in layout["cells"]:
+		if used.has(layout["cells"][name]):
+			faults.append("two things in one cell")
+		used[layout["cells"][name]] = true
+	return faults
+
+func _self_check_world49() -> void:
+	var world: Node = get_parent()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if world.get("landing_site") == null or world.landing_site.is_empty() or colony == null:
+		_q("D1", "this world is not a landed one (run with LANDED=1)", false)
+		return
+	var tree: SceneTree = get_tree()
+	var quiet: Array = _c7_quiet_npcs(world, true)
+	for i in 8:
+		await get_tree().process_frame
+	var friend = colony.colonists[0]
+	var crate: Node2D = world.start_crate
+	var cfg: Resource = load("res://scripts/food_config.gd").cfg()
+	var cargo: Dictionary = _c49_cargo(world)
+	# D1: the crate
+	var want: Dictionary = {}
+	var bag_seeds: Array = []
+	for it in world.starting_resources(cfg):
+		if it[0] == &"planks" or it[0] == &"saw_blade":
+			continue
+		want[String(it[0])] = int(want.get(String(it[0]), 0)) + 1
+		if it[0] == &"seed_bag":
+			bag_seeds.append(int(it[1]))
+	var has: Dictionary = {}
+	for k in crate.contents:
+		has[String(k)] = int(crate.contents[k])
+	var same: bool = has.size() == want.size()
+	for k in want:
+		same = same and int(has.get(k, 0)) == int(want[k])
+	var loose_others: int = 0
+	for g in ["baskets", "dough_boards"]:
+		loose_others += tree.get_nodes_in_group(g).filter(func(n) -> bool: return n.get_parent() == world).size()
+	for item in tree.get_nodes_in_group("ground_items"):
+		if item.get_parent() == world and [&"seed_bag", &"bucket", &"iron_ingot"].has(item.kind):
+			loose_others += 1
+	var tools_ok: bool = true
+	for kind in world.starting_tools:
+		tools_ok = tools_ok and world.toolbox.count_of(kind) == 1
+	tools_ok = tools_ok and world.toolbox.count_of(&"torch") == world.starting_torches
+	_q("D1", "the crate holds every starting resource but the planks and the blade, quantities unchanged: %s (seed bag with %s seeds, wanted %s) - '%s'; none of those lies loose (%d); the toolbox has today's tools %s" % [str(has), str(crate.bags), str(bag_seeds), crate.readout(), loose_others, tools_ok], same and crate.bags == bag_seeds and loose_others == 0 and tools_ok)
+	# D3: tidy
+	var rep: Dictionary = world.cargo_report
+	var edge: Vector2i = world.vessel_state["shore"]
+	var sea: Vector2i = world.landing_site["sea"]
+	var layout: Dictionary = {"cells": rep["cells"], "spots": {"crate": rep["crate"], "toolbox": rep["toolbox"], "planks": rep["planks"], "blade": rep["blade"]}, "side": rep["side"], "shift": rep["shift"]}
+	var faults: PackedStringArray = _c49_layout_faults(world, layout, edge, sea)
+	var at_report: bool = true
+	var farthest: float = 0.0
+	var nearest_pair: float = INF
+	var names: Array = ["crate", "toolbox", "planks", "blade"]
+	for n in names:
+		var node: Node2D = cargo[n]
+		at_report = at_report and node != null and node.position == rep[n]
+		if node != null:
+			farthest = maxf(farthest, node.position.distance_to(rep["spot"]))
+	for i in names.size():
+		for j in i:
+			nearest_pair = minf(nearest_pair, (rep[names[i]] as Vector2).distance_to(rep[names[j]]))
+	_q("D3", "the cluster is tidy: crate %s, toolbox %s, planks %s, blade %s, two by two (side %d, shift %s) where they were put %s; faults %s; the nearest two are %.0f px apart, the farthest %.0f px (%.1f cells) from the landing spot" % [str(rep["cells"]["crate"]), str(rep["cells"]["toolbox"]), str(rep["cells"]["planks"]), str(rep["cells"]["blade"]), int(rep["side"]), str(rep["shift"]), at_report, str(faults), nearest_pair, farthest, farthest / 32.0], faults.is_empty() and at_report and nearest_pair >= 30.0 and (rep["shift"] != Vector2i.ZERO or farthest <= 3.4 * 32.0))
+	# D4: cells taken -> the whole cluster moves
+	var held: Dictionary = {}
+	for n in names:
+		held[n] = (cargo[n] as Node2D).position
+		(cargo[n] as Node2D).position = Vector2(-5000.0, -5000.0)
+	var base: Dictionary = world.cluster_layout(edge, -sea, LandingSites.tangent(sea))
+	var rows: PackedStringArray = []
+	var d4_ok: bool = base["ok"] and base["cells"] == rep["cells"]
+	var blockers: Array = []
+	var current: Dictionary = base
+	for round_n in 3:
+		# a boulder on one of the cells the cluster would take now
+		var take: String = ["crate", "blade", "planks"][round_n]
+		var boulder: Node2D = (load("res://scenes/Boulder.tscn") as PackedScene).instantiate()
+		boulder.position = (Vector2(current["cells"][take]) + Vector2(0.5, 0.9)) * 32.0
+		world.add_child(boulder)
+		blockers.append(boulder)
+		var next: Dictionary = world.cluster_layout(edge, -sea, LandingSites.tangent(sea))
+		var fl: PackedStringArray = _c49_layout_faults(world, next, edge, sea)
+		var blocked_cells: Array = blockers.map(func(b: Node2D) -> Vector2i: return WaterMap.tile_of(b.position + Vector2(0, -8)))
+		var avoids: bool = true
+		for n in names:
+			avoids = avoids and not blocked_cells.has(next["cells"][n])
+		var good: bool = next["ok"] and fl.is_empty() and avoids and next["cells"] != current["cells"]
+		d4_ok = d4_ok and good
+		rows.append("boulder on the %s's cell: side %d, shift %s, crate %s %s %s" % [take, int(next["side"]), str(next["shift"]), str(next["cells"]["crate"]), good, str(fl)])
+		current = next
+	for b in blockers:
+		b.remove_from_group("boulders")
+		b.remove_from_group("build_blockers")
+		b.queue_free()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var back: Dictionary = world.cluster_layout(edge, -sea, LandingSites.tangent(sea))
+	for n in names:
+		(cargo[n] as Node2D).position = held[n]
+	_q("D4", "with cells taken the whole cluster moves to the nearest place it fits, keeping its pattern (unblocked it chooses the places used %s; %s); with the boulders gone it is the first place again %s" % [base["cells"] == rep["cells"], "; ".join(rows), back["cells"] == rep["cells"]], d4_ok and back["cells"] == rep["cells"])
+	# D6: no pit saw
+	var pits: int = tree.get_nodes_in_group("pit_saws").size()
+	var pit_node: Node = world.get_node_or_null("PitSaw")
+	_q("D6", "no pit saw blueprint after landing: pit saws %d, the scene's PitSaw node gone %s; the House is still locked behind it '%s'" % [pits, pit_node == null, load("res://assets/house_type.tres").unlock_requirement], pits == 0 and pit_node == null)
+	# D8: the Sawyer role and the job board with no pit saw
+	_c45_prep(world)
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	friend.orders.tasks.clear()
+	friend.orders.set_stance(0, friend.position)
+	_c7_ready(friend, WaterMap.landing_point() + Vector2(10, 10))
+	friend.orders.toggle_role(&"sawyer")
+	for i in 180:
+		await get_tree().process_frame
+	var idle: bool = friend.order_ai.work_job == null and friend.order_ai.fail_text == ""
+	var why: Array = load("res://scripts/work_jobs.gd").explain(friend)
+	var panel = friend.orders_panel
+	var dm: Node = tree.get_first_node_in_group("designation_mode")
+	panel.open_for(friend)
+	await get_tree().process_frame
+	_c41_say_watch()
+	panel._start_task(&"saw")
+	var said: String = _c41_say_watch()
+	var no_mode: bool = not dm.active
+	if panel.is_open:
+		panel.close()
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	_q("D8", "with no pit saw a Sawyer waits without a job or an error %s (fail text '%s'); the job board explains itself without trouble (%s); 'Saw logs into planks' says '%s' and starts no marking %s" % [idle, friend.order_ai.fail_text, "; ".join(why), said, no_mode], idle and said == panel.NO_PIT_TEXT and no_mode)
+	# D9: the hint once
+	var hints: Node = world.get_node("OpeningHints")
+	var first_text: String = hints._current_hint()
+	for i in 5:
+		await get_tree().process_frame
+	var shows_before: int = hints.pit_hint_shows
+	var mode: Node = world.get_node("BuildMode")
+	var pit_type: BuildingType = mode.building_types[1]
+	var pit_at: Vector2 = Vector2.INF
+	for ring in range(1, 10):
+		for k in 12:
+			var at: Vector2 = (WaterMap.landing_point() + Vector2.from_angle(TAU * float(k) / 12.0) * float(ring) * 32.0).round()
+			mode.test_cursor = at
+			if bool(mode.check_outdoor(pit_type, mode.free_origin(pit_type), false).get("ok", false)):
+				pit_at = at
+				break
+		if pit_at != Vector2.INF:
+			break
+	mode.test_cursor = pit_at
+	mode._set_active(true)
+	mode.choose(1)
+	var chosen: bool = mode.type_index == 1
+	mode._try_place()
+	var pit: Node2D = null
+	for p in tree.get_nodes_in_group("pit_saws"):
+		pit = p
+	var placed: bool = pit != null and not pit.is_built()
+	for i in 5:
+		await get_tree().process_frame
+	var with_pit: String = hints._current_hint()
+	if pit != null:
+		if pit.has_method("cancel"):
+			pit.cancel()
+		else:
+			pit.remove_from_group("pit_saws")
+			pit.queue_free()
+	for i in 6:
+		await get_tree().process_frame
+	var gone: bool = tree.get_nodes_in_group("pit_saws").filter(func(p) -> bool: return not p.is_queued_for_deletion()).is_empty()
+	var after: String = hints._current_hint()
+	for i in 20:
+		await get_tree().process_frame
+	_q("D9", "the pit saw hint came once: with none it read '%s' (shown %d time(s)); with a pit saw placed it moved on ('%s'); after the blueprint was taken away %s it did not come back ('%s', shown %d time(s) in all)" % [first_text.replace("\n", " / "), shows_before, with_pit.replace("\n", " / "), gone, after.replace("\n", " / "), hints.pit_hint_shows], first_text.contains(hints.PIT_HINT) and shows_before == 1 and not with_pit.contains(hints.PIT_HINT) and gone and not after.contains(hints.PIT_HINT) and after.contains(hints.HOUSE_HINT) and hints.pit_hint_shows == 1)
+	# D7 / D5: placed from the Build menu and built by a Builder with the loose planks and the blade
+	mode.test_cursor = pit_at
+	mode._set_active(true)
+	mode.choose(1)
+	var locked: bool = mode.is_unlock_locked(pit_type)
+	mode._try_place()
+	mode._set_active(false)
+	mode.test_cursor = Vector2.INF
+	pit = null
+	for p in tree.get_nodes_in_group("pit_saws"):
+		if not p.is_queued_for_deletion():
+			pit = p
+	var placed_again: bool = pit != null and not pit.is_built()
+	var planks_before: int = PlankGuard.free_planks(tree)
+	var blades_before: int = tree.get_nodes_in_group("saw_blades").filter(func(b) -> bool: return b.get_parent() == world).size()
+	PlankGuard.enabled = true
+	world._first_pit_built = false
+	_c41_set_role(friend, &"builder", WaterMap.landing_point() + Vector2(10, 10))
+	set_time(day, 0.25)
+	Engine.time_scale = 6.0
+	var seen_blade: Array = [false]
+	var built: bool = await _c32_wait(func() -> bool:
+		if friend.order_ai.hands.kind == &"saw_blade":
+			seen_blade[0] = true
+		return pit != null and is_instance_valid(pit) and pit.is_built(), 420.0)
+	Engine.time_scale = 1.0
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	for i in 30:
+		await get_tree().process_frame
+	_q("D7", "the pit saw is placed from the Build menu (2nd card chosen %s, not locked %s, placed %s) at %s and a Builder built it %s" % [chosen, not locked, placed_again, str(pit.position if pit != null else "-"), built], chosen and not locked and placed and placed_again and built)
+	var blades_after: int = tree.get_nodes_in_group("saw_blades").filter(func(b) -> bool: return b.get_parent() == world and not b.is_queued_for_deletion()).size()
+	var planks_after: int = PlankGuard.free_planks(tree)
+	var loads: bool = built and pit.can_load() and pit.accept_log() and pit.state == pit.State.LOADED
+	_q("D5", "the blade that came ashore serves the pit saw built later: before %d loose blade(s) and %d planks, the Builder carried the blade %s and the finished saw has it (condition %s%%), no blade is left lying %s, the 2 planks were used (%d left), and the saw takes a log %s" % [blades_before, planks_before, seen_blade[0], str(pit.blade_percent() if built and pit.has_method("blade_percent") else "-"), blades_after == 0, planks_after, loads], blades_before == 1 and planks_before == 2 and seen_blade[0] and blades_after == 0 and planks_after == 0 and loads)
+	PlankGuard.enabled = false
+	await _c49_use(world, friend)
+	_c7_quiet_npcs(world, false, quiet)
+	# D2: from the water: nothing on the ground before, the planks and the blade loose after the first 'Get off'
+	await _c49_flow()
+	await _c49_fixed()
+
+# ---- D11: the things in the crate come out and go back, by the player and by a colonist
+func _c49_use(world: Node, friend) -> void:
+	var crate: Node2D = world.start_crate
+	var player = world.get_node("MainCharacter")
+	var before: String = crate.readout()
+	player.hands.clear()
+	player.state = player.State.FREE
+	player.position = crate.use_spot() + Vector2(0.0, 10.0)
+	var offered: bool = false
+	for c in player.get_node("Interaction")._all_candidates():
+		if String(c["kind"]) == "crate_use" and c["node"] == crate:
+			offered = true
+	var rows: PackedStringArray = []
+	var ok: bool = offered
+	for kind in [&"bucket", &"basket", &"dough_board", &"seed_bag"]:
+		player.hands.clear()
+		crate.pick_kind = kind
+		var took: String = player.use_crate(crate)
+		var in_hands: bool = took == "" and player.held_tool == kind and crate.count_of(kind) == 0
+		if kind == &"seed_bag":
+			in_hands = in_hands and player.held_seeds == 4
+		var back: bool = false
+		if kind == &"basket":
+			# (a basket at a crate pours and fills berries, as ever: it is only taken out)
+			crate.add_item(&"basket", 1)
+			player.hands.clear()
+			back = crate.count_of(kind) == 1
+		else:
+			back = player.use_crate(crate) == "" and player.held_tool == &"" and crate.count_of(kind) == 1
+		ok = ok and in_hands and back
+		rows.append("%s taken %s, back %s" % [String(kind), in_hands, back])
+	player.hands.clear()
+	player.held_tool = &"bucket"
+	player.held_scoops = 2
+	var refused: String = player.use_crate(crate)
+	var kept: bool = refused == "Empty the bucket first." and player.held_tool == &"bucket"
+	player.hands.clear()
+	player.held_scoops = 0
+	# a Farmer with ground marked fetches the seed bag and the bucket out of it (no toolbox has them and none lies about)
+	var ai = friend.order_ai
+	var tree: SceneTree = get_tree()
+	ai.release_all(true)
+	ai.hands.clear()
+	friend.orders.roles.clear()
+	friend.orders.tasks.clear()
+	friend.orders.set_stance(0, friend.position)
+	_c7_ready(friend, crate.use_spot() + Vector2(-30.0, 30.0))
+	var source_bucket: String = String(ai.tools.source_for(&"bucket")["type"])
+	var source_bag: String = String(ai.tools.source_for(&"seed_bag")["type"])
+	var dm: Node = tree.get_first_node_in_group("designation_mode")
+	var field: Vector2 = _c7_free_spot(crate.global_position + Vector2(30.0, 100.0), Vector2(80, 70))
+	dm.start(friend, &"farm")
+	dm.apply_box(field, field + Vector2(40, 40), false)
+	dm.leave()
+	var marked: int = load("res://scripts/plot_manager.gd").get_for(tree).farm_cells.size()
+	friend.orders.toggle_role(&"farmer")
+	friend.hunger.value = 100.0
+	friend.rest.value = 100.0
+	set_time(day, 0.25)
+	Engine.time_scale = 6.0
+	var held_seen: Dictionary = {}
+	await _c32_wait(func() -> bool:
+		if ai.tools.held == &"seed_bag" and crate.count_of(&"seed_bag") == 0:
+			held_seen["seed_bag"] = int(ai.hands.amount)
+		if ai.tools.held == &"bucket" and crate.count_of(&"bucket") == 0:
+			held_seen["bucket"] = true
+		return held_seen.size() >= 2, 420.0)
+	Engine.time_scale = 1.0
+	friend.orders.roles.clear()
+	friend.orders.tasks.clear()
+	ai.release_all(true)
+	await _c32_wait(func() -> bool: return ai.tools.held == &"", 60.0)
+	var fetch_ok: bool = source_bucket == "crate" and source_bag == "crate" and held_seen.has("seed_bag") and held_seen.has("bucket")
+	var fetched: String = "a Farmer with %d marked cells took the seed bag (from the %s, %s) and the bucket (from the %s, %s) out of it, then put them away: the toolbox has %d seed bag and %d bucket now" % [marked, source_bag, held_seen.has("seed_bag"), source_bucket, held_seen.has("bucket"), world.toolbox.count_of(&"seed_bag"), world.toolbox.count_of(&"bucket")]
+	_q("D11", "the crate's things are used: E offers it %s; %s; a bucket with water is refused ('%s') and stays in hand %s; %s" % [offered, ", ".join(rows), refused, kept, fetched], ok and kept and fetch_ok)
+
+func _c49_flow() -> void:
+	var w0: Node = _c44_preview(11)
+	var v: Voyage = _c44_voyage_in(w0)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var seed_value: int = w0.island_seed
+	var trees: Array = w0.intro_trees
+	var site: Dictionary = LandingSites.distinct(w0.intro_sites)[0]
+	for s in LandingSites.distinct(w0.intro_sites):
+		if s["sea"].x == 0:
+			site = s
+			break
+	var sea: Vector2 = Vector2(site["sea"])
+	var got: Array = []
+	v.landed.connect(func(s: Dictionary, st: Dictionary) -> void: got.append([s, st]))
+	v.ship.place((site["point"] as Vector2) + sea * 6.0 * 32.0)
+	v.drop_anchor()
+	v.board_rowboat()
+	var loaded: bool = v.boat.texture_path == Voyage.BOAT_LOADED_TEXTURE
+	var nothing: bool = get_tree().get_nodes_in_group("plank_piles").filter(func(n) -> bool: return n.get_parent() == w0).is_empty() and get_tree().get_nodes_in_group("saw_blades").filter(func(n) -> bool: return n.get_parent() == w0).is_empty()
+	v.boat.place(v.ship.pos + Vector2(70.0, 6.0))
+	_c44_steer(v, (site["point"] as Vector2) + sea * 14.0, func() -> bool: return bool(v.shore_check()["ok"]), 80.0)
+	v.get_off()
+	var state: Dictionary = got[0][1] if got.size() == 1 else {}
+	var chosen: Dictionary = got[0][0] if got.size() == 1 else {}
+	_c44_free(w0)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var w1: Node = _c44_landed(chosen, seed_value, trees, state)
+	for i in 10:
+		await get_tree().process_frame
+	var cargo: Dictionary = _c49_cargo(w1)
+	var planks_ok: bool = cargo["planks"] != null and int(cargo["planks"].count) == w1.starting_planks and cargo["planks"].position == w1.cargo_report.get("planks", Vector2.ZERO)
+	var blade_ok: bool = cargo["blade"] != null and cargo["blade"].position == w1.cargo_report.get("blade", Vector2.ZERO)
+	var one_each: bool = get_tree().get_nodes_in_group("plank_piles").filter(func(n) -> bool: return n.get_parent() == w1).size() == 1 and get_tree().get_nodes_in_group("saw_blades").filter(func(n) -> bool: return n.get_parent() == w1).size() == 1
+	_q("D2", "the planks and the blade are loose cargo: loaded with the rest (the loaded boat picture %s), nothing of them on the ground before %s; after the first 'Get off' one stack of %s planks %s and one blade %s lie on the ground (%s)" % [loaded, nothing, str(cargo["planks"].count if cargo["planks"] != null else 0), planks_ok, blade_ok, one_each], loaded and nothing and planks_ok and blade_ok and one_each)
+	for c in get_tree().get_nodes_in_group("colonists").duplicate():
+		if is_instance_valid(c) and c.get_parent() == w1:
+			c.remove_from_group("colonists")
+	_c44_free(w1)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+# ---- D10
+func _c49_fixed() -> void:
+	var w: Node = (load("res://scenes/lumberjack_test.tscn") as PackedScene).instantiate()
+	get_tree().root.add_child(w)
+	for i in 8:
+		await get_tree().process_frame
+	var pit: Node = w.get_node_or_null("PitSaw")
+	var cabin: Node = w.get_node_or_null("Cabin")
+	var pit_marked: bool = pit != null and pit.is_in_group("pit_saws") and not pit.is_built()
+	var house: bool = cabin != null and not (cabin is Marker2D) and cabin.state == cabin.State.BUILT
+	var yard: bool = w.start_yard.size() == 9 and w.start_crate == null
+	_q("D10", "the old fixed start keeps its setup: the pit saw blueprint is marked %s, the house stands %s, the starting yard lies on the ground (%d things, no crate) %s; the bug-bash is run apart" % [pit_marked, house, w.start_yard.size(), yard], pit_marked and house and yard)
+	w.get_parent().remove_child(w)
+	w.queue_free()
+
+# ==== World 50 (LANDED=1): the crate's inventory panel, the clicks on the starting cluster, the colonists and the crate, and panels that fit every window size ====
+const C50_SIZES: Array[Vector2i] = [Vector2i(480, 270), Vector2i(640, 360), Vector2i(960, 540), Vector2i(1152, 648), Vector2i(1280, 720), Vector2i(1600, 900), Vector2i(1920, 1080)]
+
+func _c50_frames(n: int) -> void:
+	for i in n:
+		await get_tree().process_frame
+
+# A world point in window pixels.
+func _c50_screen(p: Vector2) -> Vector2:
+	return get_viewport().get_canvas_transform() * p
+
+# A real mouse button at a window point, through the viewport (the whole input path: panels, the HUD, then the world).
+func _c50_click(at: Vector2, button: int = MOUSE_BUTTON_LEFT) -> void:
+	for down in [true, false]:
+		var ev := InputEventMouseButton.new()
+		ev.button_index = button
+		ev.pressed = down
+		ev.position = at
+		ev.global_position = at
+		get_viewport().push_input(ev, true)
+	await _c50_frames(3)
+
+func _c50_key(code: int) -> void:
+	for down in [true, false]:
+		var ev := InputEventKey.new()
+		ev.keycode = code
+		ev.physical_keycode = code
+		ev.pressed = down
+		get_viewport().push_input(ev, true)
+	await _c50_frames(3)
+
+# Every opaque pixel of the node's sprites, as world points.
+func _c50_pixels(node: Node2D) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	var sprites: Array = node.find_children("*", "Sprite2D", true, false)
+	if node is Sprite2D:
+		sprites.append(node)
+	for s in sprites:
+		if not s.is_visible_in_tree() or s.texture == null:
+			continue
+		var img: Image = s.texture.get_image()
+		var size := Vector2(img.get_size()) / Vector2(maxi(1, s.hframes), maxi(1, s.vframes))
+		var from := Vector2.ZERO
+		if s.region_enabled:
+			from = s.region_rect.position
+			size = s.region_rect.size
+		var corner: Vector2 = s.offset - (size * 0.5 if s.centered else Vector2.ZERO)
+		for y in int(size.y):
+			for x in int(size.x):
+				if img.get_pixel(int(from.x) + x, int(from.y) + y).a > 0.5:
+					out.append(s.to_global(corner + Vector2(x + 0.5, y + 0.5)))
+	return out
+
+# [how many of its pixels there are, how many do NOT resolve to it (`except`: points inside these rects belong to something in front)]
+func _c50_misses(inter: Node, node: Node2D, except: Array = []) -> Array:
+	var candidates: Array = inter._candidates()
+	var total: int = 0
+	var missed: int = 0
+	for p in _c50_pixels(node):
+		var skip: bool = false
+		for r in except:
+			skip = skip or Rect2(r).has_point(p)
+		if skip:
+			continue
+		total += 1
+		var hit: Dictionary = inter._target_at(p, candidates, true)
+		if hit.is_empty() or hit["node"] != node:
+			missed += 1
+	return [total, missed]
+
+func _c50_labels(crate) -> Array:
+	return crate.entries().map(func(e: Dictionary) -> String: return "%s x%d" % [e["label"], e["count"]])
+
+func _c50_index(crate, kind: StringName) -> int:
+	var list: Array = crate.entries()
+	for i in list.size():
+		if list[i]["kind"] == kind:
+			return i
+	return -1
+
+func _c50_open(player, crate) -> void:
+	player.position = crate.use_spot() + Vector2(0.0, 14.0)
+	player.state = player.State.FREE
+	if not crate.is_panel_open():
+		crate.open_panel()
+	await _c50_frames(4)
+
+func _c50_empty_hands(player) -> void:
+	player.hands.clear()
+	player.held_seeds = 0
+	player.held_scoops = 0
+	player.basket_berries = 0
+	player.held_board = {}
+	player.carrying_planks = 0
+
+func _self_check_world50() -> void:
+	var world: Node = get_parent()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if world.get("start_crate") == null or colony == null:
+		_q("U1", "this world is not a landed one (run with LANDED=1)", false)
+		return
+	var tree: SceneTree = get_tree()
+	var quiet: Array = _c7_quiet_npcs(world, true)
+	var guard_was: bool = PlankGuard.enabled
+	PlankGuard.enabled = false
+	await _c50_frames(10)
+	var friend = colony.colonists[0]
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	var crate: Node2D = world.start_crate
+	var player = world.get_node("MainCharacter")
+	var inter: Node = player.get_node("Interaction")
+	var cam: Camera2D = get_viewport().get_camera_2d()
+	_c7_ready(friend, crate.position + Vector2(150.0, 90.0))
+	_c50_empty_hands(player)
+	player.position = crate.use_spot() + Vector2(0.0, 14.0)
+	await _c50_frames(40)
+	var start: Dictionary = crate.save_state()
+	# U1: a click opens the panel, which lists everything in it
+	await _c50_click(_c50_screen(crate.click_rect().get_center()))
+	var opened: bool = crate.is_panel_open() and is_instance_valid(crate.panel._panel)
+	var shown: Array = []
+	if opened:
+		for n in crate.panel._slot_nodes:
+			if n["name"].text != "":
+				shown.append("%s [%s]" % [n["name"].text, n["count"].text])
+	var want: Array = ["Seed bag 4/6 x1", "Iron ingots x3", "Bucket x1", "Basket x1", "Dough board x1"]
+	var listed: Array = _c50_labels(crate)
+	var lid: bool = crate.sprite.texture == crate._open
+	_q("U1", "a real click on the starting crate opens its panel %s with the lid up %s, listing %s; the slots read %s; hover text '%s'" % [opened, lid, str(listed), str(shown), crate.count_label.text.replace("\n", " / ")], opened and lid and listed == want and shown.size() == 5 and crate.count_label.text.begins_with("Crate\n"))
+	# U2: taking and putting, one thing in the hands
+	var rows: PackedStringArray = []
+	var ok: bool = true
+	var at: int = _c50_index(crate, &"iron_ingot")
+	var slot: Control = crate.panel._slot_nodes[at]["slot"]
+	await _c50_click(slot.get_global_rect().get_center())
+	var step: bool = player.held_tool == &"iron_ingot" and crate.count_of(&"iron_ingot") == 2 and not crate.is_panel_open()
+	ok = ok and step
+	rows.append("clicking the ingot slot takes one and closes %s" % step)
+	await _c50_open(player, crate)
+	var put_label: String = crate.panel._put_button.text if crate.panel._put_button.visible else ""
+	await _c50_click(crate.panel._put_button.get_global_rect().get_center())
+	step = put_label == "Put away Iron ingot" and player.held_tool == &"" and crate.count_of(&"iron_ingot") == 3 and not crate.is_panel_open()
+	ok = ok and step
+	rows.append("the button '%s' puts it back %s" % [put_label, step])
+	await _c50_open(player, crate)
+	await _c50_key(KEY_1 + _c50_index(crate, &"seed_bag"))
+	step = player.held_tool == &"seed_bag" and player.held_seeds == 4 and crate.bags.is_empty()
+	ok = ok and step
+	rows.append("its number key takes the seed bag with 4 seeds %s" % step)
+	await _c50_open(player, crate)
+	crate.panel.take_with_player(_c50_index(crate, &"iron_ingot"))
+	step = player.held_tool == &"iron_ingot" and crate.bags == [4] and crate.count_of(&"iron_ingot") == 2 and crate.total() == 6
+	ok = ok and step
+	rows.append("taking with it in hand swaps %s" % step)
+	_c50_empty_hands(player)
+	crate.load_state(start)
+	var axes: int = world.toolbox.count_of(&"axe")
+	world.toolbox.take_item(world.toolbox.kinds().find(&"axe"))
+	player.held_tool = &"axe"
+	await _c50_open(player, crate)
+	var no_button: bool = not crate.panel._put_button.visible
+	var msg: String = crate.panel.take_with_player(_c50_index(crate, &"iron_ingot"))
+	var away: bool = msg == "" and player.held_tool == &"iron_ingot" and world.toolbox.count_of(&"axe") == axes - 1 and _c30_loose(&"axe").size() == 1 and crate.count_of(&"iron_ingot") == 2
+	ok = ok and away and no_button
+	rows.append("with an axe in hand there is no put button %s and taking sets the axe on the ground first, not into the toolbox %s" % [no_button, away])
+	await _c52_sweep(&"axe")
+	world.toolbox.add_item(&"axe", 0)
+	_c50_empty_hands(player)
+	crate.load_state(start)
+	await _c50_open(player, crate)
+	step = true
+	player.carrying_planks = 1
+	await _c50_frames(3)
+	msg = crate.panel.take_with_player(0)
+	step = step and msg == "Hands full" and player.carrying_planks == 1 and crate.total() == 7 and not crate.panel._put_button.visible
+	ok = ok and step
+	rows.append("with a plank in hand: '%s', no put button, nothing moves %s" % [msg, step])
+	_c50_empty_hands(player)
+	player.held_tool = &"bucket"
+	player.held_scoops = 2
+	crate.take_item(&"bucket", 1)
+	await _c50_frames(2)
+	msg = crate.panel.put_with_player()
+	step = msg == "Empty the bucket first." and player.held_tool == &"bucket" and player.held_scoops == 2 and crate.count_of(&"bucket") == 0
+	player.held_scoops = 0
+	msg = crate.panel.put_with_player()
+	step = step and msg == "" and player.held_tool == &"" and crate.count_of(&"bucket") == 1
+	ok = ok and step
+	rows.append("a bucket goes in only when empty %s" % step)
+	await _c50_open(player, crate)
+	crate.panel.take_with_player(_c50_index(crate, &"basket"))
+	step = player.held_tool == &"basket" and crate.count_of(&"basket") == 0
+	player.basket_berries = 3
+	await _c50_open(player, crate)
+	var pour: String = crate.panel._put_button.text
+	crate.panel.put_with_player()
+	step = step and pour == "Pour berries" and player.basket_berries == 0 and crate.count_of(&"berry") == 3 and player.held_tool == &"basket"
+	await _c50_open(player, crate)
+	crate.panel.take_with_player(_c50_index(crate, &"berry"))
+	step = step and player.basket_berries == 3 and crate.count_of(&"berry") == 0 and player.held_tool == &"basket"
+	player.basket_berries = 0
+	await _c50_open(player, crate)
+	crate.panel.put_with_player()
+	step = step and player.held_tool == &"" and crate.count_of(&"basket") == 1
+	ok = ok and step
+	rows.append("the basket comes out, pours, fills and goes back %s" % step)
+	crate.add_item(&"berry", crate.room_left())
+	player.held_tool = &"iron_ingot"
+	await _c50_open(player, crate)
+	msg = crate.panel.put_with_player()
+	step = msg == "The crate is full." and player.held_tool == &"iron_ingot"
+	crate.panel.take_with_player(_c50_index(crate, &"bucket"))
+	step = step and player.held_tool == &"bucket" and crate.total() == crate.capacity
+	ok = ok and step
+	rows.append("a full crate refuses a put but still swaps %s" % step)
+	var kinds_ok: bool = true
+	crate.load_state(start)
+	for kind in [&"wheat_sheaf", &"flour", &"flatbread", &"iron_ore", &"clay", &"charcoal", &"bloom"]:
+		_c50_empty_hands(player)
+		player.state = player.State.FREE
+		player.held_tool = kind
+		player.crate_put(crate)
+		kinds_ok = kinds_ok and player.held_tool == &"" and crate.count_of(kind) == 1
+		player.crate_take(crate, crate.entries()[_c50_index(crate, kind)])
+		kinds_ok = kinds_ok and player.held_tool == kind and crate.count_of(kind) == 0
+	ok = ok and kinds_ok
+	rows.append("every other kind it accepts goes in and out %s" % kinds_ok)
+	_c50_empty_hands(player)
+	crate.load_state(start)
+	_q("U2", "take and put obey one thing in the hands: %s" % "; ".join(rows), ok)
+	# U3: closing
+	await _c50_open(player, crate)
+	await _c50_key(KEY_ESCAPE)
+	var esc: bool = not crate.is_panel_open() and Ui.last_escape == "closed the crate panel" and (Ui.pause_menu == null or not Ui.pause_menu.paused)
+	var lid_down: bool = crate.sprite.texture == crate._closed
+	await _c50_open(player, crate)
+	var inside_at: Vector2 = crate.panel._panel.get_global_rect().position + Vector2(8.0, 8.0)
+	await _c50_click(inside_at)
+	var stays: bool = crate.is_panel_open()
+	var far: Vector2 = Vector2(6.0, Ui.screen_size().y * 0.5)
+	if crate.panel._panel.get_global_rect().has_point(far):
+		far.x = Ui.screen_size().x - 6.0
+	var stood: Vector2 = player.position
+	await _c50_click(far)
+	var outside: bool = not crate.is_panel_open() and player.held_tool == &"" and player.position == stood
+	await _c50_open(player, crate)
+	await _c50_click(far, MOUSE_BUTTON_RIGHT)
+	var right: bool = not crate.is_panel_open()
+	await _c50_open(player, crate)
+	await _c50_key(KEY_E)
+	var again: bool = not crate.is_panel_open()
+	await _c50_open(player, crate)
+	player.position = crate.position + Vector2(0.0, 140.0)
+	await _c50_frames(4)
+	var walked: bool = not crate.is_panel_open()
+	player.position = crate.use_spot() + Vector2(0.0, 14.0)
+	await _c50_frames(10)
+	await _c50_key(KEY_E)
+	var e_opens: bool = crate.is_panel_open()
+	crate.close_panel()
+	_q("U3", "Esc closes it first, not pausing %s (lid down %s); a click inside keeps it %s; a click outside closes it and does nothing else %s; a right press outside closes it like the other panels %s; E again closes %s; walking away closes %s; E at the crate opens it %s" % [esc, lid_down, stays, outside, right, again, walked, e_opens], esc and lid_down and stays and outside and right and again and walked and e_opens)
+	# U4: the toolbox and the loose planks and blade, and things beside the crate
+	player.position = crate.position + Vector2(0.0, 150.0)
+	_c7_ready(friend, crate.position + Vector2(170.0, 120.0))
+	await _c50_frames(4)
+	var cargo: Dictionary = _c49_cargo(world)
+	var hits: PackedStringArray = []
+	var all_hit: bool = true
+	for n in ["crate", "toolbox", "planks", "blade"]:
+		var got: Array = _c50_misses(inter, cargo[n])
+		hits.append("%s %d/%d px" % [n, got[0] - got[1], got[0]])
+		all_hit = all_hit and got[0] > 0 and got[1] == 0
+	var Items = load("res://scripts/items.gd")
+	var beside: Array = []
+	for off in [Vector2(-17, 0), Vector2(17, 0), Vector2(0, -22), Vector2(-15, -8), Vector2(15, -8), Vector2(-16, 2)]:
+		var item: Node2D = Items.GroundItemScene.instantiate()
+		item.kind = &"branch"
+		item.position = crate.position + off
+		world.add_child(item)
+		beside.append(item)
+	await _c50_frames(3)
+	var with_beside: Array = _c50_misses(inter, crate)
+	var front: Node2D = Items.GroundItemScene.instantiate()
+	front.kind = &"flat_stone"
+	front.position = crate.position + Vector2(0.0, 6.0)
+	world.add_child(front)
+	await _c50_frames(3)
+	var GP = load("res://scripts/ground_placement.gd")
+	var front_rect: Rect2 = GP.pickup_rect(front).grow(1.0)
+	var around_front: Array = _c50_misses(inter, crate, [front_rect])
+	var front_hit: Dictionary = inter._target_at(front_rect.get_center(), inter._candidates(), true)
+	var front_wins: bool = not front_hit.is_empty() and front_hit["node"] == front
+	for item in beside + [front]:
+		item.remove_from_group("ground_items")
+		item.queue_free()
+	await _c50_frames(3)
+	player.position = world.toolbox.position + Vector2(0.0, 20.0)
+	await _c50_frames(30)
+	await _c50_click(_c50_screen(world.toolbox.global_position + Vector2(0.0, -7.0)))
+	var box_opens: bool = world.toolbox.is_open
+	world.toolbox.close()
+	var picked: PackedStringArray = []
+	var picks: bool = true
+	for n in ["planks", "blade"]:
+		_c50_empty_hands(player)
+		player.state = player.State.FREE
+		var node: Node2D = cargo[n]
+		player.position = node.position + Vector2(0.0, 20.0)
+		await _c50_frames(30)
+		await _c50_click(_c50_screen(GP.pickup_rect(node).get_center()))
+		var got_it: bool = player.carrying_planks > 0 if n == "planks" else player.carrying_blade
+		picked.append("%s %s" % [n, got_it])
+		picks = picks and got_it
+	_c50_empty_hands(player)
+	_q("U4", "every opaque pixel clicks its own thing: %s; with six items beside and behind the crate its pixels still click it (%d missed of %d); an item lying in front takes only its own spot (%d missed outside it, the item wins on it %s); a real click opens the toolbox %s and picks up: %s" % [", ".join(hits), with_beside[1], with_beside[0], around_front[1], front_wins, box_opens, ", ".join(picked)], all_hit and with_beside[1] == 0 and around_front[1] == 0 and front_wins and box_opens and picks)
+	# U5: the colonists take from it and put into it
+	await _c50_users(world, colony, friend, crate, player, start)
+	_c7_quiet_npcs(world, false, quiet)
+	# U6 - U9: the Build menu and the other panels at every window size
+	await _c50_panels(world, friend, crate, player)
+	PlankGuard.enabled = guard_was
+
+func _c50_users(world: Node, colony: Node, friend, crate: Node2D, player, start: Dictionary) -> void:
+	var tree: SceneTree = get_tree()
+	var Items = load("res://scripts/items.gd")
+	var Logistics = load("res://scripts/logistics.gd")
+	player.position = crate.position + Vector2(-120.0, 60.0)
+	crate.load_state(start)
+	friend.speed = 60.0
+	set_time(day, 0.25)
+	# the hauler stores a loose ingot
+	var ingot: Node2D = Items.GroundItemScene.instantiate()
+	ingot.kind = &"iron_ingot"
+	ingot.position = _c7_free_spot(crate.position + Vector2(70.0, 40.0), Vector2(16, 12))
+	world.add_child(ingot)
+	_c41_set_role(friend, &"hauler", crate.position + Vector2(40.0, 60.0))
+	var unseen: Array = [false]
+	Engine.time_scale = 5.0
+	var stored: bool = await _c32_wait(func() -> bool:
+		unseen[0] = unseen[0] or not friend.visible
+		return crate.count_of(&"iron_ingot") == 4, 40.0)
+	# the builder takes clay out of it for a blueprint (none lies about)
+	for it in tree.get_nodes_in_group("ground_items"):
+		if it.kind == &"clay":
+			it.remove_from_group("ground_items")
+			it.queue_free()
+	crate.load_state(start)
+	crate.add_item(&"clay", 2)
+	var bp = load("res://scenes/Building.tscn").instantiate()
+	bp.building_type = load("res://assets/bloomery_type.tres")
+	bp.position = _c7_free_spot(crate.position + Vector2(-60.0, 80.0), Vector2(60, 50))
+	world.add_child(bp)
+	_c41_set_role(friend, &"builder", crate.position + Vector2(30.0, 60.0))
+	var built_from: bool = await _c32_wait(func() -> bool: return crate.count_of(&"clay") == 0 and int(bp.materials_ready.get("clay", bp.materials_ready.get(&"clay", 0))) >= 2, 60.0)
+	var clay_in: int = 2 - int(bp.material_missing(&"clay")) + 4
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	bp.remove_from_group("buildings")
+	bp.remove_from_group("build_blockers")
+	bp.queue_free()
+	# a farmer fetches the seed bag
+	crate.load_state(start)
+	_c7_ready(friend, crate.use_spot() + Vector2(-30.0, 30.0))
+	var source: String = String(friend.order_ai.tools.source_for(&"seed_bag")["type"])
+	# a Cook fetches a sheaf out of it for the grinding stone
+	crate.load_state(start)
+	crate.add_item(&"wheat_sheaf", 2)
+	for it in tree.get_nodes_in_group("ground_items"):
+		if it.kind == &"wheat_sheaf" or it.kind == &"flour":
+			it.remove_from_group("ground_items")
+			it.queue_free()
+	var stone: Node2D = (load("res://scenes/GrindingStone.tscn") as PackedScene).instantiate()
+	stone.position = _c7_free_spot(crate.position + Vector2(-80.0, 40.0), Vector2(50, 40))
+	world.add_child(stone)
+	# (the cook wants a dough board lying out)
+	var board: Node2D = (load("res://scenes/DoughBoard.tscn") as PackedScene).instantiate()
+	board.position = _c7_free_spot(stone.position + Vector2(50.0, 20.0), Vector2(30, 20))
+	world.add_child(board)
+	set_time(day, 0.25)
+	_c41_set_role(friend, &"cook", crate.position + Vector2(40.0, 50.0))
+	var cook_unseen: Array = [false]
+	var cooked: bool = await _c32_wait(func() -> bool:
+		cook_unseen[0] = cook_unseen[0] or not friend.visible
+		return crate.count_of(&"wheat_sheaf") < 2 and stone.has_sheaf, 60.0)
+	var farm_crate: bool = cooked and not cook_unseen[0]
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	stone.remove_from_group("grinding_stones")
+	stone.remove_from_group("build_blockers")
+	stone.queue_free()
+	board.remove_from_group("dough_boards")
+	board.remove_from_group("build_blockers")
+	board.queue_free()
+	# a hungry colonist eats from it, in sight
+	crate.load_state(start)
+	crate.add_item(&"flatbread", 2)
+	for bush in tree.get_nodes_in_group("berry_bushes"):
+		bush.remove_from_group("berry_bushes")
+	_c7_ready(friend, crate.use_spot() + Vector2(50.0, 40.0))
+	friend.hunger.value = 12.0
+	var seen_state: Array = [false, false]
+	var started: bool = friend._start_eating()
+	var ate: bool = await _c32_wait(func() -> bool:
+		seen_state[0] = seen_state[0] or friend.state == friend.State.EATING_CRATE
+		seen_state[1] = seen_state[1] or not friend.visible
+		return crate.count_of(&"flatbread") < 2 and not friend.eat.active(), 60.0)
+	Engine.time_scale = 1.0
+	var forge_sees: bool = load("res://scripts/smith_jobs.gd").ingot_stock(friend) >= 3
+	_q("U5", "colonists use it: a Hauler put a loose ingot into it %s staying in sight %s; a Builder took the clay a Bloomery blueprint wanted out of it %s; a Farmer finds the seed bag in it (%s); a Cook fetched a sheaf from it to the grinding stone, in sight %s; a hungry colonist ate from it %s (started %s, state seen %s, vanished %s, hunger %.0f); the Smith counts its ingots %s" % [stored, not unseen[0], built_from, source, farm_crate, ate, started, seen_state[0], seen_state[1], friend.hunger.value, forge_sees], stored and not unseen[0] and built_from and source == "crate" and farm_crate and ate and seen_state[0] and not seen_state[1] and forge_sees)
+	crate.load_state(start)
+
+# Is the control wholly inside the window?
+func _c50_in_window(c: Control) -> bool:
+	var r: Rect2 = c.get_global_rect()
+	var s: Vector2 = Ui.screen_size()
+	return r.position.x >= -0.5 and r.position.y >= -0.5 and r.end.x <= s.x + 0.5 and r.end.y <= s.y + 0.5
+
+# A panel with a scroll area: inside the window, and every bit of its content can be scrolled to. Returns "" or what is wrong.
+func _c50_panel_fault(panel: Control, scroll: ScrollContainer = null) -> String:
+	if not is_instance_valid(panel):
+		return "not there"
+	if not _c50_in_window(panel):
+		return "overflows %s in %s" % [str(panel.get_global_rect()), str(Ui.screen_size())]
+	if scroll != null:
+		var content: Control = scroll.get_child(0) if scroll.get_child_count() > 0 else null
+		for child in scroll.get_children():
+			if child is Control and not child is ScrollBar:
+				content = child
+		var h: ScrollBar = scroll.get_h_scroll_bar()
+		var v: ScrollBar = scroll.get_v_scroll_bar()
+		if content != null and ((content.size.x > scroll.size.x + 1.0 and not h.visible) or (content.size.y > scroll.size.y + 1.0 and not v.visible)):
+			return "content cannot be reached"
+		if h.visible:
+			return "scrolls sideways (%.0f in %.0f)" % [content.size.x, scroll.size.x]
+	return ""
+
+func _c50_panels(world: Node, friend, crate: Node2D, player) -> void:
+	var tree: SceneTree = get_tree()
+	var was_size: Vector2i = get_window().size
+	var unlocked_before: Dictionary = Unlocks.save_state()
+	for id in Unlocks.ids():
+		Unlocks.unlock(id, false)
+	await _c50_frames(5)
+	var bm: Node = tree.get_first_node_in_group("build_mode")
+	# (every tab open, so every one can be clicked)
+	var everything_before: bool = bm.unlocks.everything
+	bm.unlocks.unlock_all()
+	var forge: Node2D = (load("res://scenes/Forge.tscn") as PackedScene).instantiate()
+	forge.position = _c7_free_spot(crate.position + Vector2(90.0, 90.0), Vector2(60, 40))
+	world.add_child(forge)
+	var colonist_list: Node = null
+	var letters: Node = null
+	for n in tree.root.find_children("*", "", true, false):
+		if n is LetterPanel and n.ship != null and is_instance_valid(n.ship) and world.is_ancestor_of(n):
+			letters = n
+		if n.get_script() != null and n.get_script().resource_path.ends_with("colonist_list.gd") and world.is_ancestor_of(n):
+			colonist_list = n
+	if letters != null and letters.ship.letters.is_empty():
+		letters.ship.letters.append({"id": 1, "day": 3, "sender": "The Harbour Office", "body": "We have people who would come to you. ".repeat(14), "offer": 3, "people": [], "reply": -1, "sent": false})
+	var menu_faults: PackedStringArray = []
+	var after_faults: PackedStringArray = []
+	var seen_faults: PackedStringArray = []
+	var other_faults: PackedStringArray = []
+	var tab_order: Array = []
+	var sizes_got: PackedStringArray = []
+	var tab_rows: PackedStringArray = []
+	# (awake and free, by day, so that the floating orders panel may open on him)
+	set_time(day, 0.25)
+	friend.orders.roles.clear()
+	_c7_ready(friend, crate.position + Vector2(110.0, 60.0))
+	for size in C50_SIZES:
+		set_time(day, 0.25)
+		get_window().size = size
+		await _c50_frames(12)
+		var screen: Vector2 = Ui.screen_size()
+		sizes_got.append("%dx%d" % [int(screen.x), int(screen.y)])
+		var tag: String = "%dx%d" % [size.x, size.y]
+		player.position = crate.use_spot() + Vector2(0.0, 14.0)
+		player.state = player.State.FREE
+		_c50_empty_hands(player)
+		bm._set_active(true)
+		await _c50_frames(30)
+		var m: Node = bm.menu
+		tab_order = m._categories.duplicate()
+		var rows_seen: Dictionary = {}
+		for category in m._categories:
+			var tab: Button = m._tab_buttons[category]
+			rows_seen[int(tab.position.y)] = true
+			if not _c50_in_window(tab) or not m._panel.get_global_rect().grow(0.5).encloses(tab.get_global_rect()) or tab.size.x + 0.5 < tab.get_combined_minimum_size().x:
+				menu_faults.append("%s tab %s clipped %s" % [tag, category, str(tab.get_global_rect())])
+		tab_rows.append("%s: %d row(s)" % [tag, rows_seen.size()])
+		# every tab, by a real click: it is chosen, stays in view, the panel and its cards stay inside
+		for category in m._categories:
+			var tab: Button = m._tab_buttons[category]
+			if tab.disabled:
+				continue
+			await _c50_click(tab.get_global_rect().get_center())
+			if m._current != category or not tab.button_pressed:
+				(after_faults if category == "Mine" else seen_faults).append("%s %s not selected (%s)" % [tag, category, m._current])
+			if not _c50_in_window(tab):
+				seen_faults.append("%s %s selected but out of view" % [tag, category])
+			var fault: String = _c50_panel_fault(m._panel)
+			if fault != "":
+				menu_faults.append("%s %s menu %s" % [tag, category, fault])
+			if m._scroll.size.y < 20.0:
+				menu_faults.append("%s %s card list only %.0f px" % [tag, category, m._scroll.size.y])
+			for card in m.cards:
+				if card["wrap"].visible:
+					var r: Rect2 = card["card"].get_global_rect()
+					var view: Rect2 = m._scroll.get_global_rect()
+					if r.position.x < view.position.x - 1.0 or r.end.x > view.end.x + 1.0 or r.end.x > screen.x + 0.5:
+						menu_faults.append("%s %s card %s cut sideways" % [tag, category, card["type"].type_name])
+					if card["card"].size.y > card["wrap"].size.y + 0.5 or card["card"].get_combined_minimum_size().y + Ui.px(6) > card["wrap"].size.y + 0.5:
+						menu_faults.append("%s %s card %s spills out (%.0f in %.0f)" % [tag, category, card["type"].type_name, card["card"].size.y, card["wrap"].size.y])
+		# the tab after Harbour, and the keys
+		var after: String = m._categories[m._categories.find("Harbour") + 1] if m._categories.find("Harbour") + 1 < m._categories.size() else ""
+		await _c50_click(m._tab_buttons["Housing"].get_global_rect().get_center())
+		if after != "":
+			await _c50_click(m._tab_buttons[after].get_global_rect().get_center())
+		if after == "" or m._current != after:
+			after_faults.append("%s '%s' not selected" % [tag, after])
+		await _c50_click(m._tab_buttons["Housing"].get_global_rect().get_center())
+		var greyed: Array = m._categories.filter(func(c: String) -> bool: return m._tab_buttons[c].disabled)
+		if not greyed.is_empty():
+			seen_faults.append("%s greyed tabs %s" % [tag, str(greyed)])
+		var visited: Dictionary = {}
+		for i in m._categories.size():
+			await _c50_key(KEY_BRACKETRIGHT)
+			visited[m._current] = true
+			if not _c50_in_window(m._tab_buttons[m._current]):
+				seen_faults.append("%s %s by key out of view" % [tag, m._current])
+		await _c50_key(KEY_BRACKETLEFT)
+		if visited.size() != m._categories.size():
+			seen_faults.append("%s keys reached %s" % [tag, str(visited.keys())])
+		bm._set_active(false)
+		await _c50_frames(3)
+		# the other panels
+		await _c50_open(player, crate)
+		await _c50_frames(6)
+		var f: String = _c50_panel_fault(crate.panel._panel, crate.panel._scroll)
+		if f != "":
+			other_faults.append("%s crate %s" % [tag, f])
+		crate.close_panel()
+		var box: Node2D = world.toolbox
+		player.position = box.position + Vector2(0.0, 18.0)
+		box.open_for(player)
+		await _c50_frames(8)
+		f = _c50_panel_fault(box._panel, box._scroll)
+		if f != "":
+			other_faults.append("%s toolbox %s" % [tag, f])
+		box.close()
+		player.position = forge.position + Vector2(0.0, 18.0)
+		forge.open_for(player)
+		await _c50_frames(30)
+		f = _c50_panel_fault(forge._panel, forge._scroll)
+		if f != "":
+			other_faults.append("%s forge %s" % [tag, f])
+		forge.close()
+		player.position = friend.position + Vector2(0.0, 18.0)
+		friend.orders_panel.open_for(null)
+		await _c50_frames(10)
+		f = _c50_panel_fault(friend.orders_panel._panel, friend.orders_panel._scroll)
+		if f != "":
+			other_faults.append("%s orders %s" % [tag, f])
+		friend.orders_panel.close()
+		if colonist_list != null:
+			colonist_list.open(friend)
+			await _c50_frames(20)
+			f = _c50_panel_fault(colonist_list._panel, colonist_list._scroll)
+			var docked: String = _c50_panel_fault(friend.orders_panel._panel, friend.orders_panel._scroll)
+			if f != "" or docked != "":
+				other_faults.append("%s colonist list %s / docked orders %s" % [tag, f, docked])
+			colonist_list.close()
+			await _c50_frames(2)
+		else:
+			other_faults.append("no colonist list found")
+		if letters != null:
+			letters.open()
+			await _c50_frames(10)
+			f = _c50_panel_fault(letters._panel, letters._scroll)
+			if f != "":
+				other_faults.append("%s letter %s" % [tag, f])
+			letters.close()
+			await _c50_frames(2)
+		else:
+			other_faults.append("no letter panel found")
+		if Ui.pause_menu != null:
+			await _c50_key(KEY_ESCAPE)
+			await _c50_frames(6)
+			if Ui.pause_menu.paused:
+				f = _c50_panel_fault(Ui.pause_menu._panel)
+				if f != "":
+					other_faults.append("%s pause menu %s" % [tag, f])
+				Ui.pause_menu.resume()
+			else:
+				other_faults.append("%s the pause menu did not open" % tag)
+			await _c50_frames(3)
+	get_window().size = was_size
+	await _c50_frames(5)
+	Unlocks.load_state(unlocked_before)
+	bm.unlocks.everything = everything_before
+	bm.unlocks.changed.emit()
+	print("C50 window sizes: %s; tab rows: %s" % [", ".join(sizes_got), ", ".join(tab_rows)])
+	_q("U6", "no tab or card of the Build menu is clipped at any size (%s): %s" % [", ".join(sizes_got), "none" if menu_faults.is_empty() else str(menu_faults)], menu_faults.is_empty())
+	_q("U7", "the tabs are %s; the one after Harbour is selected by a click at every size: %s" % [str(tab_order), "yes" if after_faults.is_empty() else str(after_faults)], after_faults.is_empty())
+	_q("U8", "the selected tab is in view after clicks and after [ and ] at every size: %s" % ("yes" if seen_faults.is_empty() else str(seen_faults)), seen_faults.is_empty())
+	_q("U9", "the crate, toolbox, forge, orders, colonist list, letter and pause panels fit at every size: %s" % ("yes" if other_faults.is_empty() else str(other_faults)), other_faults.is_empty())
+
+# ==== World 51 (LANDED=1, fear ON): the first day's fear (colonist_fear.gd, speech_bubbles.gd) =============================================================
+func _c51_frames(n: int) -> void:
+	for i in n:
+		await get_tree().process_frame
+
+# Game seconds, every frame handed to `each` (may be invalid).
+func _c51_run(seconds: float, each: Callable = Callable()) -> void:
+	var left: float = seconds
+	while left > 0.0:
+		await get_tree().process_frame
+		var d: float = get_process_delta_time()
+		left -= d
+		if each.is_valid():
+			each.call(d)
+
+func _c51_hud() -> String:
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	return String(hud._label.text) if hud != null else ""
+
+func _c51_say_clear() -> void:
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if hud != null:
+		hud._label.text = ""
+		hud._last_text = ""
+
+# Nothing in hand, no job, no claim, no task, Free.
+func _c51_idle_hands(c) -> bool:
+	var ai = c.order_ai
+	var claims: bool = false
+	for g in ["trees", "buildings", "pit_saws"]:
+		for n in get_tree().get_nodes_in_group(g):
+			if "claimed_by" in n and n.claimed_by == c:
+				claims = true
+	return ai.work_job == null and ai.assist_cook == null and ai.tools.held == &"" and ai.carrying.is_empty() and not ai.dragger.is_dragging() and c.work_claim == null and not claims and c.orders.tasks.is_empty() and c.orders.stance == c.Orders.Stance.FREE
+
+# Fresh for a check: awake, fed, rested, standing at `at`.
+func _c51_ready(c, at: Vector2) -> void:
+	c.eat.abort()
+	c.order_ai.release_all(true)
+	c.rest.stop_sleep()
+	c._forget_bed()
+	c._clear_asleep_look()
+	c.set_body_visible(&"*", true)
+	c.in_room = false
+	c.position = at
+	c.arriving = false
+	c.rest.value = 100.0
+	c.hunger.value = 100.0
+	c._stand_still()
+
+# The player moved there in small steps (a walk the colonists can follow).
+func _c51_walk_player(player, to: Vector2) -> void:
+	while player.position.distance_to(to) > 1.0:
+		await get_tree().process_frame
+		player.position = player.position.move_toward(to, 45.0 * get_process_delta_time())
+
+func _c51_all_near(player, people: Array) -> Array:
+	var worst: float = 0.0
+	var nearest: float = INF
+	var on_door: int = 0
+	var facing: bool = true
+	var bm: Node = get_tree().get_first_node_in_group("build_mode")
+	var pair: float = INF
+	for i in people.size():
+		var c = people[i]
+		var d: float = c.position.distance_to(player.position)
+		worst = maxf(worst, d)
+		nearest = minf(nearest, d)
+		for door in bm.door_points():
+			if bm.door_strip(door).has_point(c.position):
+				on_door += 1
+		if absf(player.position.x - c.position.x) > 4.0:
+			facing = facing and c.flip_h == (player.position.x < c.position.x)
+		for j in i:
+			pair = minf(pair, c.position.distance_to(people[j].position))
+	return [worst, nearest, on_door, facing, pair]
+
+func _self_check_world51() -> void:
+	var world: Node = get_parent()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if world.get("start_crate") == null or colony == null:
+		_q("F1", "this world is not a landed one (run with LANDED=1)", false)
+		return
+	var tree: SceneTree = get_tree()
+	var quiet: Array = _c7_quiet_npcs(world, true)
+	var guard_was: bool = PlankGuard.enabled
+	PlankGuard.enabled = false
+	await _c51_frames(20)
+	var player = world.get_node("MainCharacter")
+	var ship: Node = colony.ship
+	var friend = colony.colonists[0]
+	# F1: the friend at the first 'Get off'
+	var left0: float = friend.fear.remaining()
+	var said_line: String = ship.friend_line
+	_q("F1", "the friend is Frightened from the first Get off: active %s, %.0f of %.0f clock-seconds left, stance %d, status '%s', the arrival message '%s'" % [friend.fear.active, left0, day_length, friend.orders.stance, friend.status_text(), said_line], friend.fear.active and left0 > day_length - 20.0 and left0 <= day_length and friend.is_friend and said_line.contains("too frightened") and said_line.contains("Give them a day"))
+	# F2: settlers from the ship at a pier
+	var site: Dictionary = Pier.first_site(tree, 5, WaterMap.landing_point())
+	Pier.spawn(world, site["shore"], site["dir"], 5, true)
+	await _c51_frames(10)
+	ship.agreed = 3
+	ship.agreed_people = ["farmer", "woodcutter", "carpenter"]
+	ship.ships_arrived = maxi(1, ship.ships_arrived)
+	ship.first_ship_day = day
+	ship._initialised = true
+	_c51_say_clear()
+	ship.call_ship_now()
+	Engine.time_scale = 6.0
+	var arrivals: Array = []
+	var seen_msgs: Array = []
+	var watch := func(_d: float) -> void:
+		var hud_text: String = _c51_hud()
+		if hud_text.contains("came ashore") and not seen_msgs.has(hud_text):
+			seen_msgs.append(hud_text)
+		for c in colony.colonists:
+			if c != friend and not arrivals.any(func(a) -> bool: return a["c"] == c):
+				arrivals.append({"c": c, "active": c.fear.active, "left": c.fear.remaining(), "roles": c.orders.roles.duplicate()})
+	var hud_ship: Node = tree.get_first_node_in_group("ship_hud")
+	var t_in: float = 0.0
+	while arrivals.size() < 3 and t_in < 400.0:
+		await get_tree().process_frame
+		t_in += get_process_delta_time()
+		if hud_ship != null and hud_ship.panel.is_open:
+			hud_ship.panel.close()
+		watch.call(0.0)
+	await _c51_run(6.0, watch)
+	Engine.time_scale = 1.0
+	var letter: Dictionary = ship.current_letter()
+	var letter_says: bool = String(letter.get("body", "")).contains("They are afraid to step onto this land. Give them a day.")
+	var all_scared: bool = arrivals.size() == 3
+	var rows: PackedStringArray = []
+	for a in arrivals:
+		var own: StringName = SettlerData.role_of(a["c"].background)
+		var roled: bool = a["roles"] == ([own] if own != &"" else [])
+		all_scared = all_scared and a["active"] and a["left"] > day_length - 5.0 and roled
+		rows.append("%s %s %.0f s, role %s of a %s %s" % [a["c"].display_name, a["active"], a["left"], str(a["roles"]), a["c"].background, roled])
+	var msg_ok: bool = not seen_msgs.is_empty() and String(seen_msgs[-1]).contains("They are afraid to step onto this land. Give them a day.")
+	_q("F2", "each settler who steps ashore from the ship is Frightened with a day of their own: %s; the arrival message says so %s ('%s'); the letter has the sentence %s" % [", ".join(rows), msg_ok, String(seen_msgs[-1]).replace("\n", " / ") if not seen_msgs.is_empty() else "", letter_says], all_scared and msg_ok and letter_says)
+	if arrivals.size() < 3:
+		return
+	var people: Array = colony.colonists.duplicate()
+	var cfg_cell: float = 32.0
+	var near_limit: float = ColonistFear.FOLLOW_START_CELLS * cfg_cell + 40.0
+	# F3: following
+	var home_spot: Vector2 = _c7_free_spot(WaterMap.landing_point() + Vector2(0.0, 96.0), Vector2(150, 110))
+	player.position = home_spot
+	for i in people.size():
+		_c51_ready(people[i], home_spot + Vector2(-90.0 + i * 12.0, 60.0))
+	Engine.time_scale = 4.0
+	await _c51_run(10.0)
+	await _c51_walk_player(player, _c7_free_spot(home_spot + Vector2(110.0, 40.0), Vector2(120, 90)))
+	await _c51_run(14.0)
+	var stood: Array = _c51_all_near(player, people)
+	var still: bool = people.all(func(c) -> bool: return c.waypoints.is_empty())
+	# (walking into one of them: they give way)
+	var target = people[0]
+	player.position = target.position + Vector2(3.0, 0.0)
+	await _c51_run(4.0)
+	var gave: float = target.position.distance_to(player.position)
+	# (a house door: nobody stands on the step)
+	var house = _c9_house(world, home_spot + Vector2(-40.0, -10.0))
+	await _c51_frames(5)
+	player.position = house.door_position() + Vector2(0.0, 22.0)
+	await _c51_run(14.0)
+	var by_door: Array = _c51_all_near(player, people)
+	# (into the house with me, no further than the door)
+	player.position = house.door_position()
+	player.request_enter(house)
+	await _c51_run(16.0)
+	var room: Node2D = house.get_interior()
+	var in_house: int = people.filter(func(c) -> bool: return room.shown.has(c) and c.position.distance_to(room.door_world()) <= 34.0).size()
+	var expected_in: int = mini(people.size(), colony.visitor_limit)
+	player.request_leave()
+	await _c51_run(14.0)
+	var out_again: bool = people.all(func(c) -> bool: return c.visible and not c.in_room and c.position.distance_to(player.position) < 200.0)
+	# (a work place: they wait outside)
+	var storage: Array = _c41_storage(world, home_spot + Vector2(90.0, -30.0))
+	var store = storage[0]
+	await _c51_frames(5)
+	player.position = store.door_position()
+	player.request_enter(store)
+	await _c51_run(16.0)
+	var outside: int = people.filter(func(c) -> bool: return c.visible and not load("res://scripts/building_interior.gd").is_interior_point(c.position) and c.position.distance_to(store.door_position()) < 130.0).size()
+	player.request_leave()
+	await _c51_run(6.0)
+	# (the mine: down with me, staying by the doorway)
+	world.spawn_finished_mine()
+	await _c51_frames(10)
+	# (the blueprint it was made from is gone: the entrance is the node of the group)
+	var mine_entrance: Node2D = tree.get_first_node_in_group("mine_entrances")
+	var mine_in: int = 0
+	var mine_text: String = "no mine here"
+	if mine_entrance != null:
+		player.position = mine_entrance.door_position() + Vector2(0.0, 18.0)
+		await _c51_run(14.0)
+		player.position = mine_entrance.door_position()
+		player.request_enter(mine_entrance)
+		await _c51_run(24.0)
+		var mroom: Node2D = mine_entrance.get_interior()
+		mine_in = people.filter(func(c) -> bool: return MineInterior.at_point(c.position) != null and c.position.distance_to(mroom.door_world()) <= 48.0).size()
+		mine_text = "%d of %d by the mine's doorway" % [mine_in, people.size()]
+		player.request_leave()
+		await _c51_run(16.0)
+	Engine.time_scale = 1.0
+	var follow_ok: bool = stood[0] <= near_limit and stood[1] >= ColonistFear.GIVE_WAY_PX and stood[2] == 0 and stood[3] and still and gave >= ColonistFear.GIVE_WAY_PX and by_door[2] == 0 and by_door[0] <= near_limit + 20.0
+	_q("F3", "they follow about 2 cells off: after a walk the farthest is %.0f px and the nearest %.0f (no nearer than %.0f to each other %.0f), standing still %s and facing me %s; walked into, one steps back to %.0f px; at a house door nobody is on the step (%d); in the house %d of %d by the door, out with me again %s; outside the Storage %d of %d; %s" % [stood[0], stood[1], 12.0, stood[4], still, stood[3], gave, by_door[2], in_house, expected_in, out_again, outside, people.size(), mine_text], follow_ok and stood[4] >= 12.0 and in_house >= expected_in and out_again and outside == people.size() and mine_in == people.size())
+	# F4: no jobs, no orders, the refusal
+	player.position = home_spot
+	for i in people.size():
+		_c51_ready(people[i], home_spot + Vector2(-60.0 + i * 24.0, 50.0))
+	set_time(day, 0.2)
+	for c in people:
+		c.fear.start()
+	var dm: Node = tree.get_first_node_in_group("designation_mode")
+	var trees: Array = tree.get_nodes_in_group("trees").filter(func(t) -> bool: return t.is_standing())
+	trees.sort_custom(func(a, b) -> bool: return a.position.distance_to(home_spot) < b.position.distance_to(home_spot))
+	dm.start(colony.anyone, &"chop")
+	for t in trees.slice(0, 2):
+		dm.apply_box(t.global_position + Vector2(0, -8), t.global_position + Vector2(0, -8), false)
+	dm.finish()
+	Engine.time_scale = 4.0
+	var busy: Array = []
+	await _c51_run(20.0, func(_d: float) -> void:
+		for c in people:
+			if not _c51_idle_hands(c) and not busy.has(c.display_name):
+				busy.append(c.display_name))
+	Engine.time_scale = 1.0
+	var settler = people[2]
+	var want: String = "%s is too scared to work today" % settler.display_name
+	var refusals: PackedStringArray = []
+	var all_said: bool = true
+	var before: Array = [settler.orders.stance, settler.orders.roles.duplicate(), settler.orders.tasks.size(), settler.leave_ordered]
+	settler.position = player.position + Vector2(40.0, 0.0)
+	settler.orders_panel.open_for(player)
+	await _c51_frames(6)
+	var panel: Node = settler.orders_panel
+	var enabled: int = panel._column.find_children("*", "Button", true, false).filter(func(b) -> bool: return not b.disabled).size()
+	var controls: int = panel._column.find_children("*", "Button", true, false).size()
+	var line: String = panel._fear_label.text if panel._fear_label.visible else ""
+	var tries: Dictionary = {
+		"stance": func() -> void: panel.choose(1), "role": func() -> void: panel._toggle_role(&"cook"), "task": func() -> void: panel._start_task(&"chop"),
+		"send home": func() -> void: panel._send_home_pressed(), "clear": func() -> void: panel._clear(), "set_stance": func() -> void: settler.set_stance(3),
+		"designation": func() -> void: dm.start(settler, &"build"), "dig order": func() -> void: load("res://scripts/mine_jobs.gd").give_order(settler), "F key": func() -> void:
+			player.position = settler.position + Vector2(8.0, 0.0)
+			colony.toggle_nearest_order(),
+	}
+	for what in tries:
+		_c51_say_clear()
+		tries[what].call()
+		await _c51_frames(2)
+		var text: String = _c51_hud()
+		var ok_msg: bool = text.ends_with("is too scared to work today") and (what == "F key" or text == want)
+		all_said = all_said and ok_msg
+		refusals.append("%s %s" % [what, ok_msg])
+	var designating: bool = dm.is_active()
+	if panel.is_open:
+		panel.close()
+	var pit: Node2D = (load("res://scenes/PitSaw.tscn") as PackedScene).instantiate()
+	pit.position = _c7_free_spot(home_spot + Vector2(-100.0, -40.0), Vector2(60, 40))
+	pit.starts_built = true
+	world.add_child(pit)
+	await _c51_frames(5)
+	pit.accept_log()
+	var saw_msg: String = pit.request_saw(player)
+	var box_why: String = world.toolbox.friend_reason(friend)
+	var unchanged: bool = before == [settler.orders.stance, settler.orders.roles, settler.orders.tasks.size(), settler.leave_ordered]
+	var marks_left: int = colony.anyone.orders.task_of(&"chop").get("trees", []).size()
+	_q("F4", "they take no jobs (none busy with 2 trees marked for Anyone: %s, marks still there %d) and every order is refused with '%s': %s; nothing changed %s, no marking mode %s; the panel shows '%s' with %d of %d controls enabled; the pit saw says '%s', Move Toolbox '%s'" % [str(busy), marks_left, want, ", ".join(refusals), unchanged, not designating, line, enabled, controls, saw_msg, box_why], busy.is_empty() and marks_left == 2 and all_said and unchanged and not designating and line.begins_with("Frightened:") and enabled == 0 and controls > 8 and saw_msg.ends_with("is too scared to work today") and box_why.ends_with("is too scared to work today"))
+	# F5: mass designations pass over them and the calm one gets on with it
+	var calm = people[1]
+	calm.fear.calm()
+	calm.orders.roles.clear()
+	_c51_ready(calm, home_spot + Vector2(30.0, 40.0))
+	var blueprint = load("res://scenes/Building.tscn").instantiate()
+	blueprint.building_type = load("res://assets/table_type.tres")
+	blueprint.position = _c7_free_spot(home_spot + Vector2(40.0, 90.0), Vector2(60, 50))
+	world.add_child(blueprint)
+	await _c51_frames(5)
+	dm.start(colony.anyone, &"build")
+	dm.apply_box(blueprint.global_position + Vector2(-8, -10), blueprint.global_position + Vector2(8, 0), false)
+	dm.finish()
+	var scared_five: Array = people.filter(func(c) -> bool: return c.fear.active)
+	var worked: Array = [false]
+	var wrong: Array = []
+	Engine.time_scale = 5.0
+	await _c51_run(40.0, func(_d: float) -> void:
+		worked[0] = worked[0] or calm.order_ai.work_job != null
+		for c in scared_five:
+			if not _c51_idle_hands(c) and not wrong.has(c.display_name):
+				wrong.append(c.display_name))
+	Engine.time_scale = 1.0
+	_q("F5", "marks for Anyone (chop and build) are taken by the calm one %s and pass over the %d Frightened ones (busy: %s)" % [worked[0], scared_five.size(), str(wrong)], worked[0] and wrong.is_empty() and scared_five.size() >= 2)
+	colony.anyone.orders.tasks.clear()
+	calm.order_ai.release_all(true)
+	calm.order_ai.tools.return_instantly()
+	blueprint.remove_from_group("buildings")
+	blueprint.remove_from_group("build_blockers")
+	blueprint.queue_free()
+	# F6: they eat and sleep, and come back
+	var crate: Node2D = world.start_crate
+	player.position = crate.position + Vector2(70.0, 60.0)
+	var eater = people[2]
+	for bush in tree.get_nodes_in_group("berry_bushes"):
+		bush.remove_from_group("berry_bushes")
+	crate.add_item(&"flatbread", 3)
+	set_time(day, 0.25)
+	eater.fear.start()
+	_c51_ready(eater, crate.use_spot() + Vector2(40.0, 30.0))
+	eater.hunger.value = 12.0
+	Engine.time_scale = 5.0
+	var ate_state: Array = [false]
+	await _c51_run(25.0, func(_d: float) -> void:
+		ate_state[0] = ate_state[0] or eater.state == eater.State.EATING_CRATE)
+	var fed: float = eater.hunger.value
+	var bread_left: int = crate.count_of(&"flatbread")
+	player.position = _c7_free_spot(crate.position + Vector2(-90.0, 90.0), Vector2(80, 60))
+	await _c51_run(14.0)
+	var back_after_meal: float = eater.position.distance_to(player.position)
+	var sleeper = people[3]
+	sleeper.fear.start()
+	_c51_ready(sleeper, player.position + Vector2(50.0, 20.0))
+	set_time(day, 0.9)
+	sleeper.rest.value = 10.0
+	var slept: bool = await _c32_wait(func() -> bool: return sleeper.is_asleep(), 20.0)
+	var left_asleep: float = sleeper.fear.remaining()
+	sleeper.rest.value = 100.0
+	set_time(day + 1, 0.2)
+	var woke: bool = await _c32_wait(func() -> bool: return not sleeper.is_asleep(), 20.0)
+	var still_scared: bool = sleeper.fear.active
+	await _c51_run(20.0)
+	var back_after_sleep: float = sleeper.position.distance_to(player.position)
+	Engine.time_scale = 1.0
+	_q("F6", "they still eat (from the crate %s, hunger 12 -> %.0f, bread 3 -> %d) and rejoin me (%.0f px); they sleep %s, wake %s still Frightened %s (%.0f s left) and rejoin me (%.0f px)" % [ate_state[0], fed, bread_left, back_after_meal, slept, woke, still_scared, sleeper.fear.remaining(), back_after_sleep], ate_state[0] and fed > 30.0 and bread_left < 3 and eater.fear.active and back_after_meal <= near_limit + 20.0 and slept and woke and still_scared and back_after_sleep <= near_limit + 20.0 and left_asleep > 0.0)
+	# F7: the bubbles
+	# (from the morning: 300 s of talk ends before anybody is ready for bed)
+	set_time(day + 1, 0.08)
+	var spot7: Vector2 = _c7_free_spot(WaterMap.landing_point() + Vector2(0.0, 96.0), Vector2(150, 110))
+	player.position = spot7
+	var talkers: Array = people.duplicate()
+	for i in talkers.size():
+		_c51_ready(talkers[i], spot7 + Vector2(-50.0 + i * 25.0, 40.0))
+		talkers[i].fear.start()
+	var said: Dictionary = {}
+	var seen_boxes: Dictionary = {}
+	var faults: PackedStringArray = []
+	var clockwork: Array = [0.0, 0]
+	var longest: Array = [0.0]
+	# (a bubble left over from before the count began is not one of these lines)
+	for b in colony.bubbles.bubbles:
+		seen_boxes[b.get_instance_id()] = true
+	Engine.time_scale = 6.0
+	await _c51_run(300.0, func(d: float) -> void:
+		clockwork[0] += d
+		var speakers: Array = []
+		var rects: Array = []
+		for b in colony.bubbles.bubbles:
+			if speakers.has(b.who):
+				faults.append("two at once from %s" % b.who.display_name)
+			speakers.append(b.who)
+			longest[0] = maxf(longest[0], b.age)
+			var id: int = b.get_instance_id()
+			if not seen_boxes.has(id):
+				seen_boxes[id] = true
+				var list: Array = said.get(b.who, [])
+				list.append({"t": clockwork[0], "text": b.text})
+				said[b.who] = list
+			if b.visible:
+				var r := Rect2(b.position, b.size)
+				if not Rect2(Vector2.ZERO, Ui.screen_size()).grow(0.5).encloses(r):
+					faults.append("off screen %s" % str(r))
+				for other in rects:
+					if r.grow(-0.5).intersects(other):
+						faults.append("overlap %s %s" % [str(r), str(other)])
+				rects.append(r)
+				clockwork[1] = maxi(clockwork[1], rects.size()))
+	Engine.time_scale = 1.0
+	var gap_low: float = INF
+	var gap_high: float = 0.0
+	var total: int = 0
+	var repeats: int = 0
+	var foreign: int = 0
+	for c in said:
+		var list: Array = said[c]
+		total += list.size()
+		for i in list.size():
+			if not ColonistFear.lines().has(list[i]["text"]):
+				foreign += 1
+			if i > 0:
+				var gap: float = float(list[i]["t"]) - float(list[i - 1]["t"])
+				gap_low = minf(gap_low, gap)
+				gap_high = maxf(gap_high, gap)
+				if list[i]["text"] == list[i - 1]["text"]:
+					repeats += 1
+	_q("F7", "bubbles: %d lines from %d colonists in 300 s, %.1f to %.1f s apart (24 to 45), %d repeat(s) in a row, %d not in the data file, each up %.1f s at most, up to %d on screen together; faults: %s" % [total, said.size(), gap_low, gap_high, repeats, foreign, longest[0], clockwork[1], str(faults.slice(0, 4)) if not faults.is_empty() else "none"], said.size() == talkers.size() and total >= talkers.size() * 5 and gap_low >= ColonistFear.FEAR_BUBBLE_MIN_SECONDS - 0.2 and gap_high <= ColonistFear.FEAR_BUBBLE_MAX_SECONDS + 0.5 and repeats == 0 and foreign == 0 and longest[0] <= 3.05 and faults.is_empty())
+	# F8: pause and letters
+	# (no line of their own in the middle of this)
+	friend.fear._say_in = 1000.0
+	colony.bubbles.say(friend, "Please stay close")
+	await _c51_frames(3)
+	var bubble = colony.bubbles.bubble_of(friend)
+	var age_a: float = bubble.age
+	var lines_a: int = friend.fear.lines_said
+	Ui.escape_pressed()
+	var paused: bool = tree.paused
+	await _c51_frames(240)
+	var frozen: bool = is_instance_valid(bubble) and absf(bubble.age - age_a) < 0.001 and friend.fear.lines_said == lines_a and colony.bubbles.bubbles.has(bubble)
+	Ui.escape_pressed()
+	await _c51_frames(10)
+	var moves_on: bool = is_instance_valid(bubble) and bubble.age > age_a
+	colony.bubbles.say(friend, "Is it safe?")
+	await _c51_frames(3)
+	var shown_before: bool = colony.bubbles.shown() and colony.bubbles.bubble_of(friend).visible
+	var opened: bool = hud_ship.panel.open()
+	await _c51_frames(30)
+	var hidden: bool = not colony.bubbles.shown() and Ui.reading_letter
+	hud_ship.panel.close()
+	await _c51_frames(3)
+	var shown_after: bool = colony.bubbles.shown() and colony.bubbles.bubble_of(friend) != null
+	_q("F8", "the pause menu (%s) freezes a bubble and the lines %s and they go on after %s; a letter (%s) hides them: shown before %s, hidden while open %s, back after %s" % [paused, frozen, moves_on, opened, shown_before, hidden, shown_after], paused and frozen and moves_on and shown_before and opened and hidden and shown_after)
+	# F9: the end of the day
+	var subject = people[3]
+	# (a role with work to be had: trees stand about and the toolbox has the axe)
+	subject.orders.roles.clear()
+	subject.orders.roles.append(&"lumberjack")
+	var roles_before: Array = subject.orders.roles.duplicate()
+	for c in people:
+		if c != subject:
+			c.fear.calm()
+			c.orders.roles.clear()
+	set_time(day + 1, 0.1)
+	var woods: Array = tree.get_nodes_in_group("trees").filter(func(x) -> bool: return x.is_standing())
+	woods.sort_custom(func(a, b) -> bool: return a.position.distance_to(spot7) < b.position.distance_to(spot7))
+	player.position = _c7_free_spot(woods[0].position + Vector2(-50.0, 40.0), Vector2(50, 40))
+	_c51_ready(subject, _c7_free_spot(woods[0].position + Vector2(40.0, 40.0), Vector2(30, 24)))
+	subject.fear.start()
+	await _c51_run(4.0)
+	_c51_say_clear()
+	colony._calmed_at = -100.0
+	set_time(day + 1, 0.0995)
+	var almost: bool = subject.fear.active
+	Engine.time_scale = 3.0
+	var calm_msg: Array = [""]
+	await _c51_run(6.0, func(_d: float) -> void:
+		if _c51_hud().contains("calmed down") and calm_msg[0] == "":
+			calm_msg[0] = _c51_hud())
+	var calm_line: String = subject.fear.calm_said
+	var took_job: bool = await _c32_wait(func() -> bool: return subject.order_ai.work_job != null, 30.0)
+	Engine.time_scale = 1.0
+	_q("F9", "after one game day: Frightened just before %s, then calm %s, says '%s', message '%s', stance Free %s, roles %s as before %s, and goes to work %s" % [almost, not subject.fear.active, calm_line, calm_msg[0], subject.orders.stance == subject.Orders.Stance.FREE, str(subject.orders.roles), subject.orders.roles == roles_before, took_job], almost and not subject.fear.active and calm_line == "Maybe it is not so bad..." and calm_msg[0] == "%s has calmed down" % subject.display_name and subject.orders.stance == subject.Orders.Stance.FREE and subject.orders.roles == roles_before and took_job)
+	subject.order_ai.release_all(true)
+	subject.order_ai.tools.return_instantly()
+	subject.orders.roles.clear()
+	# F10: the sleep skip counts
+	set_time(day, 0.55)
+	var napper = people[4] if people.size() > 4 else people[0]
+	_c51_ready(napper, spot7 + Vector2(40.0, 30.0))
+	player.position = spot7
+	napper.fear.start()
+	var left_before: float = napper.fear.remaining()
+	var clock_before: float = total_seconds()
+	player.rest.value = 15.0
+	player._begin_sleep(sleep_rate_outdoors(), "self-check: sleeping")
+	var up_again: bool = await _c32_wait(func() -> bool: return player.state != player.State.SLEEPING, 90.0)
+	await _c51_frames(10)
+	var passed: float = total_seconds() - clock_before
+	var left_after: float = napper.fear.remaining()
+	var skip_ok: bool = passed > 100.0 and absf((left_before - left_after) - minf(passed, left_before)) < 3.0
+	_q("F10", "the sleep skip counts: I slept %s, the clock passed %.0f s, the fear left went %.0f -> %.0f s (still frightened %s)" % [up_again, passed, left_before, left_after, napper.fear.active], up_again and skip_ok)
+	# F11: save and load
+	set_time(day, 0.2)
+	napper.fear.start(321.0)
+	await _c51_frames(3)
+	var saved: Dictionary = colony.save_state()
+	var saved_left: Dictionary = {}
+	for p in saved["colonists"]:
+		saved_left[p["name"]] = float(p["fear_left"])
+	set_time(day, 0.2 + 100.0 / day_length)
+	var napper_name: String = napper.display_name
+	colony.load_state(saved)
+	await _c51_frames(5)
+	var again = null
+	var calm_stay: bool = true
+	for c in colony.colonists:
+		if c.display_name == napper_name:
+			again = c
+		elif saved_left[c.display_name] <= 0.0:
+			calm_stay = calm_stay and not c.fear.active
+	var loaded_left: float = again.fear.remaining() if again != null else -1.0
+	_q("F11", "save and load keeps the remaining time: saved %.1f s, loaded 100 s of clock later with %.1f s left, still Frightened %s; the calm ones stay calm %s" % [saved_left.get(napper_name, -1.0), loaded_left, again != null and again.fear.active, calm_stay], again != null and again.fear.active and absf(loaded_left - float(saved_left[napper_name])) < 2.0 and absf(float(saved_left[napper_name]) - 321.0) < 3.0 and calm_stay)
+	# F13: I row away: they wait at the shore and the day goes on
+	var voyage: Voyage = Voyage.instance
+	var rowing: String = "no voyage here"
+	var waited: bool = false
+	if voyage != null:
+		set_time(day, 0.2)
+		var beach: Vector2 = voyage.boat.pos
+		player.hands.clear()
+		player.position = _c7_free_spot(beach + Vector2(0.0, 44.0), Vector2(24, 20))
+		for i in colony.colonists.size():
+			var c = colony.colonists[i]
+			_c51_ready(c, player.position + Vector2(-60.0 + i * 30.0, 70.0))
+			c.fear.start()
+		Engine.time_scale = 4.0
+		await _c51_run(10.0)
+		var why: String = voyage.board_beached_boat()
+		var shore: Vector2 = colony.last_player_position
+		voyage.boat.pos = beach + Vector2(0.0, -120.0)
+		var left_a: float = colony.colonists[0].fear.remaining()
+		await _c51_run(30.0)
+		var far: float = 0.0
+		var wet: int = 0
+		var statuses: Array = []
+		for c in colony.colonists:
+			far = maxf(far, c.position.distance_to(shore))
+			wet += 1 if WaterMap.is_ocean(WaterMap.tile_of(c.position)) else 0
+			if not statuses.has(c.order_ai.status):
+				statuses.append(c.order_ai.status)
+		var spent: float = left_a - colony.colonists[0].fear.remaining()
+		var away: bool = not player.visible
+		voyage._step_ashore(player.position)
+		await _c51_run(4.0)
+		Engine.time_scale = 1.0
+		waited = why == "" and away and far <= 130.0 and wet == 0 and statuses == ["Frightened, waiting at the shore"] and spent > 25.0 and colony.colonists[0].order_ai.status == "Frightened, staying close to you"
+		rowing = "boarded %s, the farthest waits %.0f px from where I left, in the sea %d, status %s, %.0f s of fear gone in 30 s, following again when I step off %s" % [why == "", far, wet, str(statuses), spent, colony.colonists[0].order_ai.status]
+	_q("F13", "when I row away: %s" % rowing, waited)
+	# F12: the debug key, then BB_NO_FEAR=1
+	for c in colony.colonists:
+		c.fear.start()
+	var scared_n: int = colony.colonists.filter(func(c) -> bool: return c.fear.active).size()
+	var key := InputEventKey.new()
+	key.keycode = KEY_J
+	key.ctrl_pressed = true
+	key.pressed = true
+	colony._unhandled_input(key)
+	await _c51_frames(3)
+	var after_key: int = colony.colonists.filter(func(c) -> bool: return c.fear.active).size()
+	OS.set_environment("BB_NO_FEAR", "1")
+	var extra = colony.spawn_settler(&"cook", WaterMap.landing_point() + Vector2(20.0, 40.0))
+	await _c51_frames(10)
+	var off_start: bool = not colony.colonists[0].fear.start()
+	ship.mode = ShipManager.Mode.PIER
+	ship.agreed_people = ["cook"]
+	ship.ships_arrived = 3
+	ship._deliver_letter()
+	var no_line: bool = not String(ship.current_letter()["body"]).contains("afraid to step")
+	OS.set_environment("BB_NO_FEAR", "")
+	_q("F12", "Ctrl+J calms everybody (%d -> %d); with BB_NO_FEAR=1 a new settler is not Frightened %s, nobody can be made so %s, and the letter has no such sentence %s" % [scared_n, after_key, not extra.fear.active, off_start, no_line], scared_n >= 4 and after_key == 0 and not extra.fear.active and off_start and no_line)
+	PlankGuard.enabled = guard_was
+	_c7_quiet_npcs(world, false, quiet)
+
+# ==== World 52 (LANDED=1, BB_NO_FEAR=1): bubbles less often, heavy pickups set the tool down, the mine order is easy to find, the house and mound hints ============================
+func _c52_hint(world: Node) -> String:
+	for n in get_tree().get_nodes_in_group("opening_hints"):
+		if n.get_parent() == world:
+			return String(n.label.text)
+	var hints: Node = world.get_node_or_null("OpeningHints")
+	return String(hints.label.text) if hints != null else ""
+
+func _c52_hints(world: Node) -> Node:
+	var hints: Node = world.get_node_or_null("OpeningHints")
+	if hints != null:
+		return hints
+	for n in world.get_children():
+		if n.get_script() != null and n.get_script().resource_path.ends_with("opening_hints.gd"):
+			return n
+	return null
+
+func _c52_boxes() -> String:
+	var out: Array = []
+	for box in get_tree().get_nodes_in_group("toolboxes"):
+		out.append(str(box.save_state()))
+	return "|".join(out)
+
+func _c52_count(kind: StringName) -> int:
+	var n: int = 0
+	for box in get_tree().get_nodes_in_group("toolboxes"):
+		n += box.count_of(kind)
+	return n
+
+# Every loose tool of a kind goes (between two tries).
+func _c52_sweep(kind: StringName) -> void:
+	for node in _c30_loose(kind):
+		for g in node.get_groups():
+			node.remove_from_group(g)
+		node.queue_free()
+	await get_tree().process_frame
+
+# He holds `tool` (condition `dur`): a fresh start of the hands.
+func _c52_hold(player, tool: StringName, dur: int) -> void:
+	if player.dragger.is_dragging():
+		player.dragger.drop()
+	player.hands.clear()
+	player.carrying_planks = 0
+	player.state = player.State.FREE
+	player.debug_hold(tool)
+	player.hands.durability = dur
+
+# "" when the tool he held now lies on free ground beside him with its condition, the toolboxes are as they were and nothing of it was lost; else what is wrong.
+func _c52_down(player, tool: StringName, dur: int, boxes_before: String) -> String:
+	var lying: Array = _c30_loose(tool)
+	if player.held_tool == tool:
+		return "still held"
+	if _c52_boxes() != boxes_before:
+		return "a toolbox changed"
+	if lying.size() != 1:
+		return "%d lying" % lying.size()
+	if lying[0].global_position.distance_to(player.global_position) > 70.0:
+		return "%.0f px away" % lying[0].global_position.distance_to(player.global_position)
+	if ToolWear.tracks(tool) and int(lying[0].durability) != dur:
+		return "condition %d" % int(lying[0].durability)
+	return ""
+
+func _self_check_world52() -> void:
+	var world: Node = get_parent()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if world.get("start_crate") == null or colony == null:
+		_q("N1", "this world is not a landed one (run with LANDED=1)", false)
+		return
+	var tree: SceneTree = get_tree()
+	var quiet: Array = _c7_quiet_npcs(world, true)
+	var guard_was: bool = PlankGuard.enabled
+	PlankGuard.enabled = false
+	for i in 20:
+		await get_tree().process_frame
+	var player = world.get_node("MainCharacter")
+	var friend = colony.colonists[0]
+	# (no ship in the middle of these: its letter would stop the game)
+	colony.ship.next_arrival = 1.0e12
+	friend.orders.roles.clear()
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	await _c52_hint_checks(world, colony, player, friend)
+	await _c52_heavy(world, colony, player, friend)
+	await _c52_mine(world, colony, player, friend)
+	await _c52_bubbles(world, colony, player, friend)
+	PlankGuard.enabled = guard_was
+	_c7_quiet_npcs(world, false, quiet)
+
+# ---- N10 the mound hint, N5 the house (B) hint
+func _c52_hint_checks(world: Node, colony: Node, player, friend) -> void:
+	var tree: SceneTree = get_tree()
+	var hints: Node = _c52_hints(world)
+	var build: Node = tree.get_first_node_in_group("build_mode")
+	var mounds: Array = tree.get_nodes_in_group("rocky_mounds")
+	var near: float = INF
+	for m in mounds:
+		near = minf(near, m.global_position.distance_to(player.global_position))
+	var home: Vector2 = player.position
+	await _c51_frames(10)
+	var first: String = _c52_hint(world)
+	var shown_first: bool = first.contains("Click a rocky mound to dig a mine.")
+	Engine.time_scale = 5.0
+	await _c51_run(hints.MOUND_HINT_SECONDS + 3.0)
+	var gone: bool = not _c52_hint(world).contains(hints.MOUND_HINT)
+	player.position = mounds[0].global_position + Vector2(0.0, 30.0)
+	await _c51_run(5.0)
+	var stays_gone: bool = not _c52_hint(world).contains(hints.MOUND_HINT)
+	Engine.time_scale = 1.0
+	player.position = home
+	_q("N10", "the mound hint after landing (nearest mound %.0f cells off): shown '%s' %s, %d time(s), gone after %d s %s, not back beside a mound %s" % [near / 32.0, hints.MOUND_HINT, shown_first, hints.mound_hint_shows, int(hints.MOUND_HINT_SECONDS), gone, stays_gone], shown_first and gone and stays_gone and hints.mound_hint_shows == 1)
+	# the house hint
+	var before: String = _c52_hint(world)
+	# (the pit saw's own hint names B and 2; the house hint names nothing yet)
+	var no_key: bool = before.contains(hints.HOUSE_HINT) and not before.contains("(press B, then 1)")
+	var pit: Node2D = (load("res://scenes/PitSaw.tscn") as PackedScene).instantiate()
+	pit.position = _c7_free_spot(home + Vector2(-110.0, 90.0), Vector2(60, 40))
+	pit.starts_built = true
+	world.add_child(pit)
+	await _c7_wait(func() -> bool: return tree.get_first_node_in_group("unlock_manager").is_unlocked("pit_saw_built"), 3.0)
+	await _c51_frames(5)
+	var house_at: int = -1
+	for i in build.building_types.size():
+		if build.building_types[i].type_name == "House":
+			house_at = i
+	var with_key: String = _c52_hint(world)
+	var want: String = "%s (press B, then %d)" % [hints.HOUSE_HINT, house_at + 1]
+	var keyed: bool = with_key.contains(want) and with_key.count(hints.HOUSE_HINT) == 1
+	build.shortcut_hint = "N"
+	await _c51_frames(4)
+	var follows: bool = _c52_hint(world).contains("(press N, then %d)" % (house_at + 1))
+	build.shortcut_hint = "B"
+	# the real keys open the menu and choose the house
+	await _c50_key(KEY_B)
+	await _c50_key(KEY_1 + house_at)
+	var keys_work: bool = build.active and build.building_types[build.type_index].type_name == "House"
+	build._set_active(false)
+	var bp = load("res://scenes/Building.tscn").instantiate()
+	bp.building_type = load("res://assets/house_type.tres")
+	bp.position = _c7_free_spot(home + Vector2(110.0, 100.0), Vector2(80, 60))
+	world.add_child(bp)
+	await _c51_frames(5)
+	var after_bp: String = _c52_hint(world)
+	var ended: bool = not after_bp.contains(hints.HOUSE_HINT)
+	bp.cancel()
+	await _c51_frames(8)
+	var not_back: bool = not _c52_hint(world).contains(hints.HOUSE_HINT)
+	pit.remove_from_group("pit_saws")
+	pit.remove_from_group("build_blockers")
+	pit.queue_free()
+	_q("N5", "the house hint: before a pit saw it names no key %s; after, '%s' %s, the key read from the Build menu %s, and B then %d choose the House %s; it ends with a house blueprint ('%s') %s and does not come back when that is cancelled %s" % [no_key, want, keyed, follows, house_at + 1, keys_work, after_bp.replace("\n", " / "), ended, not_back], no_key and keyed and follows and keys_work and ended and not_back)
+
+# ---- N2, N3, N4: heavy loads set the tool down
+func _c52_heavy(world: Node, colony: Node, player, friend) -> void:
+	var tree: SceneTree = get_tree()
+	var Items = load("res://scripts/items.gd")
+	var PlankPiles = load("res://scripts/plank_piles.gd")
+	var box: Node2D = world.toolbox
+	_c7_ready(friend, box.position + Vector2(200.0, 150.0))
+	var base: Vector2 = _c7_free_spot(box.position + Vector2(70.0, 60.0), Vector2(90, 70))
+	for tool in [&"pickaxe", &"hammer", &"axe", &"shovel", &"hoe", &"sickle", &"fire_starter", &"torch"]:
+		await _c52_sweep(tool)
+	# N2: the player, the pickaxe and a large stone, the toolbox right there
+	var stone = LargeStone.spawn(world, base)
+	await _c51_frames(3)
+	player.global_position = stone.interact_point() + Vector2(0, 4)
+	_c52_hold(player, &"pickaxe", 77)
+	var boxes: String = _c52_boxes()
+	var msg: String = _c30_press_e(player, "drag_stone", stone)
+	await _c51_frames(3)
+	var wrong: String = _c52_down(player, &"pickaxe", 77, boxes)
+	var dist: float = box.global_position.distance_to(player.global_position)
+	var player_ok: bool = msg == "Set down the pickaxe" and wrong == "" and player.dragging_stone() and dist < 192.0
+	player.dragger.drop()
+	stone.queue_free()
+	await _c52_sweep(&"pickaxe")
+	# ... and a colonist: the Quarry task, from the boulder to the stone on the rope
+	var boulder: Node2D = (load("res://scenes/Boulder.tscn") as PackedScene).instantiate()
+	boulder.position = _c7_free_spot(box.position + Vector2(-70.0, 120.0), Vector2(70, 60))
+	world.add_child(boulder)
+	player.position = box.position + Vector2(180.0, 40.0)
+	set_time(day + 1, 0.15)
+	_c41_set_role(friend, &"", boulder.position + Vector2(40.0, 30.0))
+	var had_in_box: int = _c52_count(&"pickaxe")
+	var task: Dictionary = friend.orders.ensure_task(&"quarry")
+	task["boulders"].append(boulder)
+	Engine.time_scale = 4.0
+	var held_it: bool = await _c32_wait(func() -> bool: return friend.order_ai.tools.held == &"pickaxe", 40.0)
+	var dragging: bool = await _c32_wait(func() -> bool:
+		return friend.order_ai.dragger.is_dragging(), 60.0)
+	var lying: Array = _c30_loose(&"pickaxe")
+	var held_now: StringName = friend.order_ai.tools.held
+	var box_after: int = _c52_count(&"pickaxe")
+	var lent: bool = box.borrowed.has(&"pickaxe")
+	var reserved: bool = box.reserved_by(&"pickaxe") != null
+	var claimable: bool = lying.size() == 1 and lying[0].get_meta(&"tool_reserved_by", null) == null and friend.order_ai.tools.source_for(&"pickaxe")["type"] != "none"
+	var beside: float = lying[0].global_position.distance_to(friend.global_position) if lying.size() == 1 else -1.0
+	# he comes back for it for the next charge
+	var again: bool = await _c32_wait(func() -> bool: return friend.order_ai.tools.held == &"pickaxe", 90.0)
+	Engine.time_scale = 1.0
+	_q("N2", "a large stone with the pickaxe: I (toolbox %.0f px off) get '%s', it lies beside me and the toolbox is untouched (%s); a colonist quarrying held it %s, then dragged the stone %s with %s in his hands, the pickaxe on the ground %.0f px off, none put back in the box (%d before taking, %d now), loan %s and reservation %s gone, free to be claimed %s, and he picked it up again for the next charge %s" % [dist, msg, "yes" if wrong == "" else wrong, held_it, dragging, "nothing" if held_now == &"" else String(held_now), beside, had_in_box, box_after, not lent, not reserved, claimable, again], player_ok and held_it and dragging and held_now == &"" and lying.size() == 1 and box_after == had_in_box - 1 and not lent and not reserved and claimable and beside < 70.0 and again)
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	friend.order_ai.tools.return_instantly()
+	for s in tree.get_nodes_in_group("large_stones").duplicate():
+		s.remove_from_group("large_stones")
+		s.queue_free()
+	boulder.remove_from_group("boulders")
+	boulder.remove_from_group("build_blockers")
+	boulder.queue_free()
+	await _c52_sweep(&"pickaxe")
+	# N3: every tool, the other heavy loads
+	var rows: PackedStringArray = []
+	var all_ok: bool = true
+	_c7_ready(friend, box.position + Vector2(220.0, 170.0))
+	for tool in [&"hammer", &"axe", &"shovel", &"hoe", &"sickle", &"fire_starter", &"pickaxe", &"torch"]:
+		var results: PackedStringArray = []
+		for load_kind in ["stone", "log", "planks"]:
+			var at: Vector2 = _c7_free_spot(box.position + Vector2(80.0, 70.0), Vector2(90, 70))
+			var thing: Node = null
+			var wood = null
+			if load_kind == "stone":
+				thing = LargeStone.spawn(world, at)
+			elif load_kind == "log":
+				wood = await _c7_log_tree(world, at)
+				thing = wood
+			else:
+				thing = PlankPiles.spawn_pile(world, at, 2)
+			await _c51_frames(3)
+			player.global_position = (wood.log_node().global_position + Vector2(16, 6)) if load_kind == "log" else (thing.interact_point() + Vector2(0, 6) if thing.has_method("interact_point") else at + Vector2(0, 8))
+			_c52_hold(player, tool, 41)
+			var b: String = _c52_boxes()
+			var kind: String = {"stone": "drag_stone", "log": "log", "planks": "take_plank"}[load_kind]
+			_c30_press_e(player, kind, thing)
+			if load_kind == "log":
+				await _c7_wait(func() -> bool: return player.dragger.is_dragging(), 6.0)
+			await _c51_frames(3)
+			var got: bool = player.dragging_stone() if load_kind == "stone" else (player.dragging_log() if load_kind == "log" else player.carrying_planks > 0)
+			var w: String = _c52_down(player, tool, 41, b)
+			if not got or w != "":
+				all_ok = false
+				results.append("%s: %s%s" % [load_kind, "" if got else "not taken ", w])
+			if player.dragger.is_dragging():
+				player.dragger.drop()
+			player.hands.clear()
+			player.carrying_planks = 0
+			if wood != null:
+				_c7_cleanup([wood])
+			else:
+				for g in thing.get_groups():
+					thing.remove_from_group(g)
+				thing.queue_free()
+			await _c52_sweep(tool)
+		rows.append("%s %s" % [tool, "ok" if results.is_empty() else str(results)])
+	# the toolbox carried with the friend
+	player.position = box.position + Vector2(0.0, 16.0)
+	_c7_ready(friend, box.position + Vector2(30.0, 30.0))
+	_c52_hold(player, &"axe", 41)
+	await _c51_frames(3)
+	var carry_boxes: String = _c52_boxes()
+	friend.order_ai.tools.debug_hold(&"hoe", 60)
+	var why: String = box.start_carry()
+	await _c51_frames(5)
+	var carry_ok: bool = why == "" and _c52_boxes() == carry_boxes and _c30_loose(&"axe").size() == 1 and _c30_loose(&"hoe").size() == 1 and player.held_tool == &"" and friend.order_ai.tools.held == &""
+	if box.carrier != null:
+		box.carrier.escape()
+	await _c51_frames(10)
+	await _c52_sweep(&"axe")
+	await _c52_sweep(&"hoe")
+	rows.append("Move Toolbox (my axe, the friend's hoe both set down) %s" % carry_ok)
+	# colonists: the axe for a log, the hammer for a plank
+	set_time(day + 1, 0.15)
+	var wood2 = await _c7_log_tree(world, _c7_free_spot(box.position + Vector2(-60.0, 100.0), Vector2(80, 60)))
+	var store: Array = _c41_storage(world, box.position + Vector2(120.0, 120.0))
+	_c41_set_role(friend, &"lumberjack", wood2.log_node().global_position + Vector2(30.0, 20.0))
+	friend.order_ai.tools.debug_hold(&"axe", 90)
+	var axe_boxes: int = _c52_count(&"axe")
+	Engine.time_scale = 4.0
+	var hauled: bool = await _c32_wait(func() -> bool: return friend.order_ai.dragger.is_dragging(), 40.0)
+	var axe_down: bool = hauled and friend.order_ai.tools.held == &"" and _c30_loose(&"axe").size() == 1 and _c52_count(&"axe") == axe_boxes
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	_c7_cleanup([wood2])
+	await _c52_sweep(&"axe")
+	var pile: Node = PlankPiles.spawn_pile(world, _c7_free_spot(box.position + Vector2(-40.0, 80.0), Vector2(40, 30)), 3)
+	var table = load("res://scenes/Building.tscn").instantiate()
+	table.building_type = load("res://assets/table_type.tres")
+	table.position = _c7_free_spot(box.position + Vector2(90.0, 80.0), Vector2(60, 50))
+	world.add_child(table)
+	_c41_set_role(friend, &"builder", pile.global_position + Vector2(24.0, 24.0))
+	friend.order_ai.tools.debug_hold(&"hammer", 90)
+	var hammer_boxes: int = _c52_count(&"hammer")
+	var carried: bool = await _c32_wait(func() -> bool: return friend.order_ai.carrying.get("kind", &"") == &"plank", 40.0)
+	var hammer_down: bool = carried and friend.order_ai.tools.held == &"" and _c30_loose(&"hammer").size() == 1 and _c52_count(&"hammer") == hammer_boxes
+	Engine.time_scale = 1.0
+	rows.append("a colonist: axe down for a log %s, hammer down for a plank %s" % [axe_down, hammer_down])
+	# (a light thing too: the tool is set down, whatever box is beside me)
+	var twig = Items.spawn(&"branch", world, _c7_free_spot(box.position + Vector2(50.0, 50.0), Vector2(30, 24)))
+	await _c51_frames(3)
+	player.global_position = twig.interact_point() + Vector2(0, 6)
+	_c52_hold(player, &"shovel", 50)
+	await _c52_sweep(&"shovel")
+	for bx in tree.get_nodes_in_group("toolboxes"):
+		while bx.count_of(&"shovel") > 0:
+			bx.take_item(bx.kinds().find(&"shovel"))
+	var light: String = _c30_press_e(player, "take_item", twig)
+	var light_same: bool = light == "Set down the shovel" and _c52_count(&"shovel") == 0 and _c30_loose(&"shovel").size() == 1
+	_q("N3", "other heavy loads, every tool: %s; a light thing sets it down too ('%s' %s)" % ["; ".join(rows), light, light_same], all_ok and carry_ok and axe_down and hammer_down and light_same)
+	# N4: the job-end return is as it was
+	player.hands.clear()
+	var finished: bool = false
+	var returned: bool = false
+	var hammers_all: int = _c52_count(&"hammer")
+	Engine.time_scale = 5.0
+	# (a finished table is swapped for the real one: the blueprint node goes)
+	var table_ref: WeakRef = weakref(table)
+	finished = await _c32_wait(func() -> bool:
+		var left = table_ref.get_ref()
+		return left == null or left.is_queued_for_deletion() or left.is_finished(), 90.0)
+	var held_after: StringName = friend.order_ai.tools.held
+	returned = await _c32_wait(func() -> bool: return friend.order_ai.tools.held == &"", 60.0)
+	var back_in_box: bool = _c52_count(&"hammer") >= 1
+	Engine.time_scale = 1.0
+	_q("N4", "the job-end return still works: the Builder finished the table %s (holding the %s), then put it back into the toolbox %s (hammers in boxes %d -> %d, none left lying %s)" % [finished, String(held_after), returned, hammers_all, _c52_count(&"hammer"), _c30_loose(&"hammer").size() <= 1], finished and returned and back_in_box)
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	friend.order_ai.tools.return_instantly()
+	for t in ["hammers", "shovels", "axes"]:
+		for n in tree.get_nodes_in_group(t).duplicate():
+			n.remove_from_group(t)
+			n.queue_free()
+
+# ---- N6 .. N9: the mine order
+func _c52_mine(world: Node, colony: Node, player, friend) -> void:
+	var tree: SceneTree = get_tree()
+	var dm = tree.get_first_node_in_group("designation_mode")
+	var build: Node = tree.get_first_node_in_group("build_mode")
+	var MineSiteLib = load("res://scripts/mine_site.gd")
+	var cell: Vector2i = MineSiteLib.first_site(tree)
+	var mound: Node2D = null
+	for m in tree.get_nodes_in_group("rocky_mounds"):
+		if m.cell == cell:
+			mound = m
+	if mound == null:
+		_q("N6", "no mound on this island can take a mine", false)
+		return
+	for bp in tree.get_nodes_in_group("buildings").duplicate():
+		if bp.state != bp.State.BUILT:
+			bp.remove_from_group("buildings")
+			bp.queue_free()
+	colony.anyone.orders.tasks.clear()
+	_c7_ready(friend, mound.global_position + Vector2(150.0, 130.0))
+	player.hands.clear()
+	player.state = player.State.FREE
+	# stood well off, the mound on the screen
+	player.position = _c7_free_spot(mound.global_position + Vector2(-100.0, 70.0), Vector2(30, 24))
+	await _c51_frames(60)
+	# N6: a real click on the mound
+	var at: Vector2 = _c50_screen(mound.hover_rect().get_center())
+	var reach: float = player.position.distance_to(mound.global_position)
+	await _c50_click(at)
+	await _c51_frames(4)
+	var panel = mound.panel
+	var opened: bool = panel.is_open and is_instance_valid(panel._button)
+	var shown: Dictionary = panel.state() if opened else {}
+	var button_ok: bool = opened and panel._button.text == "Dig mine entrance" and not panel._button.disabled and panel._mark.ok
+	var inside_screen: bool = opened and Rect2(Vector2.ZERO, Ui.screen_size()).encloses(panel._panel.get_global_rect())
+	await _c50_key(KEY_ESCAPE)
+	var esc: bool = not panel.is_open
+	player.position = mound.global_position + Vector2(0.0, 24.0)
+	await _c51_frames(40)
+	await _c50_key(KEY_E)
+	var by_e: bool = panel.is_open
+	_q("N6", "a click on a rocky mound %.0f px away opens its panel %s: '%s', '%s' with a green check and the button %s, '%s', inside the window %s; Esc closes %s; E beside it opens it %s" % [reach, opened, shown.get("text", ""), shown.get("reason", ""), button_ok, shown.get("cost", ""), inside_screen, esc, by_e], opened and shown.get("text", "") == "Rocky mound. A mine could be dug here." and button_ok and inside_screen and esc and by_e)
+	# N8: the reasons and the costs
+	var reasons: PackedStringArray = []
+	var front: Vector2i = cell + Vector2i(0, 1)
+	WaterMap.boulder_cells.append(front)
+	await _c51_frames(4)
+	var blocked_state: Dictionary = panel.state()
+	var blocked_ok: bool = blocked_state["reason"] == "The mound's open side is blocked." and panel._button.disabled and not panel._mark.ok
+	WaterMap.boulder_cells.erase(front)
+	reasons.append("front taken '%s' %s" % [blocked_state["reason"], blocked_ok])
+	var grass: Dictionary = dm.mine_choice(player.position + Vector2(0.0, 80.0))
+	var grass_ok: bool = grass["text"] == "Needs a rocky mound."
+	reasons.append("open ground '%s' %s" % [grass["text"], grass_ok])
+	var cost: String = panel.state()["cost"]
+	var type: BuildingType = MineSiteLib.type()
+	var items: Array = type.cost_items()
+	var cost_ok: bool = cost == "Needs 4 planks and 2 logs, then about %d seconds of digging with a pickaxe." % MineSiteLib.dig_seconds(tree) and items == [[&"plank", 4], [&"log", 2]]
+	# the button, by a real click: the order
+	if not panel.is_open:
+		panel.open()
+	await _c51_frames(8)
+	await _c50_click(panel._button.get_global_rect().get_center())
+	await _c51_frames(4)
+	var sites: Array = tree.get_nodes_in_group("mine_sites")
+	var anyone_task: Dictionary = colony.anyone.orders.task_of(&"build")
+	var panel_order: bool = not panel.is_open and sites.size() == 1 and sites[0].site_cell == cell and not anyone_task.is_empty() and anyone_task["blueprints"].has(sites[0])
+	var second: Dictionary = panel.state()
+	panel.open()
+	await _c51_frames(6)
+	var exists_ok: bool = panel.state()["reason"] == "A mine already exists." and panel._button.disabled and build.unavailable_reason(type) == "A mine already exists."
+	reasons.append("with a site '%s', the Build card says the same %s" % [panel.state()["reason"], exists_ok])
+	panel.close()
+	# (no hammer finishes it)
+	sites[0].planks_ready = sites[0].plank_cost
+	sites[0].materials_ready = sites[0].materials_cost.duplicate()
+	player.hands.clear()
+	player.debug_hold(&"hammer")
+	var hammer_msg: String = player.request_hammer(sites[0])
+	for i in 40:
+		sites[0].hammer_hit()
+	var no_hammer: bool = not sites[0].is_finished() and hammer_msg == "The entrance is dug with a pickaxe, by a colonist."
+	sites[0].planks_ready = 0
+	sites[0].materials_ready.clear()
+	player.hands.clear()
+	sites[0].cancel()
+	colony.anyone.orders.tasks.clear()
+	await _c51_frames(10)
+	_q("N8", "the order's red reasons: %s; the costs '%s' with the card's icons %s %s; the hammer cannot finish a site ('%s') %s" % [", ".join(reasons), cost, str(items), cost_ok, hammer_msg, no_hammer], blocked_ok and grass_ok and exists_ok and cost_ok and no_hammer)
+	# N7: the Build menu entry
+	player.position = _c7_free_spot(mound.global_position + Vector2(-100.0, 70.0), Vector2(30, 24))
+	await _c51_frames(40)
+	await _c50_key(KEY_B)
+	await _c51_frames(10)
+	var m: Node = build.menu
+	await _c50_click(m._tab_buttons["Mine"].get_global_rect().get_center())
+	await _c51_frames(10)
+	var card: Control = null
+	var names: Array = []
+	for entry in m.cards:
+		if entry["wrap"].visible:
+			names.append(entry["type"].type_name)
+		if entry["type"].mine_site:
+			card = entry["card"]
+	var greyed: String = build.unavailable_reason(type)
+	m._scroll.ensure_control_visible(card)
+	await _c51_frames(6)
+	await _c50_click(card.get_global_rect().get_center())
+	await _c51_frames(6)
+	var marking: bool = not build.active and dm.active and dm.type == &"mine" and dm.colonist == colony.anyone
+	var banner: String = dm._banner_title.text
+	# the wheel passes the card by
+	var wheel_skips: bool = not m.walk_order().has(build.building_types.size() - 1)
+	dm.apply_box(mound.hover_rect().get_center(), mound.hover_rect().get_center(), false)
+	await _c51_frames(4)
+	var sites2: Array = tree.get_nodes_in_group("mine_sites")
+	var same_order: bool = sites2.size() == 1 and sites2[0].site_cell == cell and colony.anyone.orders.task_of(&"build").get("blueprints", []).has(sites2[0]) and not dm.active
+	_q("N7", "the Build menu's Mine tab lists %s (the entry can be chosen %s); a click on it closes the menu and starts '%s' for Anyone %s; the wheel never lands on it %s; a click on the mound gives the same order as the panel (one site on it in Anyone's build task) %s / %s" % [str(names), greyed == "", banner, marking, wheel_skips, same_order, panel_order], names.has("Mine entrance") and greyed == "" and marking and banner == "Dig mine entrance" and wheel_skips and same_order and panel_order)
+	# N9: a colonist builds it with real materials and the pickaxe
+	var site: Node2D = sites2[0] if sites2.size() == 1 else null
+	if site == null:
+		return
+	var store: Array = _c41_storage(world, mound.global_position + Vector2(-110.0, 110.0))
+	store[0].add_planks(6)
+	store[0].logs_stored = 3
+	var box: Node2D = world.toolbox
+	if box.count_of(&"pickaxe") == 0:
+		box.add_item(&"pickaxe", 0, -1)
+	for loose in _c30_loose(&"pickaxe"):
+		loose.remove_from_group("ground_items")
+		loose.queue_free()
+	set_time(day + 1, 0.08)
+	_c41_set_role(friend, &"", site.global_position + Vector2(60.0, 60.0))
+	player.position = site.global_position + Vector2(-90.0, 80.0)
+	var dig: Array = [-1.0, -1.0, false]
+	Engine.time_scale = 4.0
+	var done: bool = await _c32_wait(func() -> bool:
+		if is_instance_valid(site) and site.dig_count > 0 and dig[0] < 0.0:
+			dig[0] = total_seconds()
+		if is_instance_valid(friend) and friend.order_ai.tools.held == &"pickaxe":
+			dig[2] = true
+		return not tree.get_nodes_in_group("mine_entrances").is_empty(), 150.0)
+	dig[1] = total_seconds()
+	Engine.time_scale = 1.0
+	await _c51_frames(10)
+	var took: float = float(dig[1]) - float(dig[0])
+	var entrance: Node2D = tree.get_first_node_in_group("mine_entrances")
+	var mound_gone: bool = not WaterMap.mound_cells.has(cell) and tree.get_nodes_in_group("rocky_mounds").filter(func(mm) -> bool: return mm.cell == cell).is_empty()
+	var dug: bool = false
+	var in_mine: bool = false
+	if entrance != null:
+		friend.order_ai.release_all(true)
+		friend.orders.clear_work()
+		colony.anyone.orders.tasks.clear()
+		_c7_ready(friend, entrance.global_position + Vector2(120.0, 90.0))
+		player.hands.clear()
+		player.state = player.State.FREE
+		player.position = entrance.door_position()
+		player.request_enter(entrance)
+		await _c7_wait(func() -> bool: return player.inside_building == entrance and not player.transitioning, 8.0)
+		var room: Node2D = entrance.get_interior()
+		in_mine = player.inside_building == entrance
+		var target := Vector2i(-1, -1)
+		var best: float = INF
+		for y in room.rows:
+			for x in room.cols:
+				var c := Vector2i(x, y)
+				if room.kind_at(c) == MineGen.ROCK and [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)].any(func(o) -> bool: return room.walkable(c + o)):
+					var d: float = room.cell_centre(c).distance_to(player.position)
+					if d < best:
+						best = d
+						target = c
+		player.debug_hold(&"pickaxe")
+		for o in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]:
+			if room.walkable(target + o):
+				player.position = room.cell_centre(target + o)
+				break
+		await _c51_frames(3)
+		Engine.time_scale = 4.0
+		dug = await _c32_wait(func() -> bool:
+			if room.kind_at(target) != MineGen.FLOOR:
+				room.press_dig(player, target)
+			return room.kind_at(target) == MineGen.FLOOR, 30.0)
+		Engine.time_scale = 1.0
+		player.request_leave()
+		await _c7_wait(func() -> bool: return player.inside_building == null and not player.transitioning, 8.0)
+		player.hands.clear()
+	_q("N9", "a free colonist took Anyone's order, brought the materials (planks left %d of 6, logs %d of 3 in the Storage) and dug with the pickaxe %s: the entrance stands %s after %.0f s of digging (the panel said about %d), the mound is gone %s, I went in %s and dug a cell %s" % [store[0].planks_stored, store[0].logs_stored, dig[2], done, took, MineSiteLib.dig_seconds(tree), mound_gone, in_mine, dug], done and dig[2] and mound_gone and in_mine and dug and store[0].planks_stored == 2 and store[0].logs_stored <= 2 and absf(took - float(MineSiteLib.dig_seconds(tree))) <= 14.0)
+
+# ---- N1: the bubbles
+func _c52_bubbles(world: Node, colony: Node, player, friend) -> void:
+	OS.set_environment("BB_NO_FEAR", "")
+	set_time(day + 1, 0.06)
+	var spot: Vector2 = _c7_free_spot(WaterMap.landing_point() + Vector2(0.0, 96.0), Vector2(120, 90))
+	player.position = spot
+	for i in 3:
+		colony.spawn_settler(&"none", spot + Vector2(-40.0 + i * 40.0, 50.0))
+	await _c51_frames(5)
+	for i in colony.colonists.size():
+		_c51_ready(colony.colonists[i], spot + Vector2(-60.0 + i * 36.0, 55.0))
+		colony.colonists[i].fear.start()
+	var times: Dictionary = {}
+	var seen: Dictionary = {}
+	var clock: Array = [0.0]
+	var longest: Array = [0.0]
+	var repeats: Array = [0]
+	var last: Dictionary = {}
+	for b in colony.bubbles.bubbles:
+		seen[b.get_instance_id()] = true
+	Engine.time_scale = 8.0
+	await _c51_run(330.0, func(d: float) -> void:
+		clock[0] += d
+		for b in colony.bubbles.bubbles:
+			longest[0] = maxf(longest[0], b.age)
+			if not seen.has(b.get_instance_id()):
+				seen[b.get_instance_id()] = true
+				var list: Array = times.get(b.who, [])
+				list.append(clock[0])
+				times[b.who] = list
+				if last.get(b.who, "") == b.text:
+					repeats[0] += 1
+				last[b.who] = b.text)
+	Engine.time_scale = 1.0
+	OS.set_environment("BB_NO_FEAR", "1")
+	var low: float = INF
+	var high: float = 0.0
+	var gaps: int = 0
+	var sum: float = 0.0
+	for who in times:
+		var list: Array = times[who]
+		for i in range(1, list.size()):
+			var g: float = float(list[i]) - float(list[i - 1])
+			low = minf(low, g)
+			high = maxf(high, g)
+			sum += g
+			gaps += 1
+	var mean: float = sum / maxf(1.0, gaps)
+	_q("N1", "bubbles every %.0f to %.0f s (constants): measured over 330 s of game time, %d gaps from %d colonists, %.1f to %.1f s, %.1f on average (it was 11.5); each up %.1f s at most, %d repeat(s) in a row" % [ColonistFear.FEAR_BUBBLE_MIN_SECONDS, ColonistFear.FEAR_BUBBLE_MAX_SECONDS, gaps, times.size(), low, high, mean, longest[0], repeats[0]], ColonistFear.FEAR_BUBBLE_MIN_SECONDS == 24.0 and ColonistFear.FEAR_BUBBLE_MAX_SECONDS == 45.0 and times.size() == 4 and gaps >= 20 and low >= 23.8 and high <= 45.6 and repeats[0] == 0 and longest[0] <= 3.1)
+	colony.calm_everyone()
+
+# ==== World 53 (LANDED=1, BB_NO_FEAR=1, a real window): no pickup sends a tool to a toolbox, the mine entrance's blueprint, the ocean darkening with distance ===========
+const C53_TOOLS: Array[StringName] = [&"hammer", &"axe", &"saw_blade", &"pickaxe", &"shovel", &"hoe", &"torch", &"sickle", &"fire_starter"]
+const C53_ITEMS: Array[StringName] = [&"flat_stone", &"branch", &"iron_ore", &"iron_ingot", &"clay", &"charcoal", &"wheat_sheaf", &"flour", &"flatbread", &"dough", &"bucket"]
+
+func _self_check_world53() -> void:
+	var world: Node = get_parent()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if world.get("start_crate") == null or colony == null:
+		_q("G1", "this world is not a landed one (run with LANDED=1)", false)
+		return
+	var tree: SceneTree = get_tree()
+	var quiet: Array = _c7_quiet_npcs(world, true)
+	var guard_was: bool = PlankGuard.enabled
+	PlankGuard.enabled = false
+	for i in 20:
+		await get_tree().process_frame
+	var player = world.get_node("MainCharacter")
+	var friend = colony.colonists[0]
+	friend.order_ai.release_all(true)
+	friend.orders.roles.clear()
+	friend.orders.clear_work()
+	colony.ship.next_arrival = 1.0e12
+	var guard = tree.get_first_node_in_group("held_item_guard")
+	if guard != null:
+		guard.count_check = false
+	await _c53_ocean(world)
+	await _c53_hammer(world, colony, player, friend)
+	await _c53_table(world, colony, player, friend)
+	await _c53_mine(world, colony, player, friend)
+	_c53_files()
+	PlankGuard.enabled = guard_was
+	_c7_quiet_npcs(world, false, quiet)
+
+# Everything loose of every kind the table uses goes (between two tries).
+func _c53_clear() -> void:
+	for g in ["ground_items", "hammers", "shovels", "axes", "saw_blades", "plank_piles", "large_stones", "bundle_piles", "baskets", "dough_boards"]:
+		for n in get_tree().get_nodes_in_group(g).duplicate():
+			n.remove_from_group(g)
+			n.queue_free()
+
+func _c53_loose(tool: StringName) -> int:
+	if tool == &"saw_blade":
+		return get_tree().get_nodes_in_group("saw_blades").size() + get_tree().get_nodes_in_group("ground_items").filter(func(n) -> bool: return n.kind == &"saw_blade" and not n.is_queued_for_deletion()).size()
+	return _c30_loose(tool).size()
+
+func _c53_where(tool: StringName) -> Vector2:
+	if tool == &"saw_blade":
+		for n in get_tree().get_nodes_in_group("saw_blades"):
+			return n.global_position
+	var lying: Array = _c30_loose(tool)
+	return lying[0].global_position if not lying.is_empty() else Vector2.INF
+
+# ---- G1, G3: a stone with the hammer (me and a Builder), and the hammer home again when the job is done
+func _c53_hammer(world: Node, colony: Node, player, friend) -> void:
+	var tree: SceneTree = get_tree()
+	var Items = load("res://scripts/items.gd")
+	_c53_clear()
+	await _c51_frames(3)
+	var box: Node2D = world.toolbox
+	set_time(day + 1, 0.15)
+	_c7_ready(friend, box.position + Vector2(200.0, 140.0))
+	var at: Vector2 = _c7_free_spot(box.position + Vector2(60.0, 40.0), Vector2(30, 24))
+	var stone = Items.spawn(&"flat_stone", world, at)
+	await _c51_frames(3)
+	player.global_position = stone.interact_point() + Vector2(0, 6)
+	_c52_hold(player, &"hammer", 63)
+	var boxes: String = _c52_boxes()
+	var reach: float = player.global_position.distance_to(box.global_position) / 32.0
+	var msg: String = _c30_press_e(player, "take_item", stone)
+	await _c51_frames(3)
+	var wrong: String = _c52_down(player, &"hammer", 63, boxes)
+	var mine_ok: bool = msg == "Set down the hammer" and wrong == "" and player.held_tool == &"flat_stone"
+	player.hands.clear()
+	_c53_clear()
+	await _c51_frames(3)
+	# the Builder, by his own jobs: a campfire wants flat stones and branches while the hammer is in his hands
+	var fire = load("res://scenes/Building.tscn").instantiate()
+	fire.building_type = load("res://assets/campfire_type.tres")
+	fire.position = _c7_free_spot(box.position + Vector2(130.0, 80.0), Vector2(60, 50))
+	world.add_child(fire)
+	for kind in fire.materials_cost:
+		for i in int(fire.materials_cost[kind]):
+			Items.spawn(StringName(kind), world, _c7_free_spot(box.position + Vector2(40.0 + 14.0 * i, 110.0), Vector2(20, 16)))
+	if box.count_of(&"hammer") == 0:
+		box.add_item(&"hammer", 0, -1)
+	var hammers_in_box: int = _c52_count(&"hammer")
+	_c41_set_role(friend, &"builder", box.position + Vector2(90.0, 90.0))
+	friend.order_ai.tools.debug_hold(&"hammer", 88)
+	player.position = box.position + Vector2(220.0, 20.0)
+	Engine.time_scale = 4.0
+	var carried: bool = await _c32_wait(func() -> bool: return friend.order_ai.carrying.get("kind", &"") in [&"flat_stone", &"branch"], 40.0)
+	var down: bool = carried and friend.order_ai.tools.held == &"" and _c30_loose(&"hammer").size() == 1 and _c52_count(&"hammer") == hammers_in_box
+	var beside: float = _c30_loose(&"hammer")[0].global_position.distance_to(friend.global_position) if _c30_loose(&"hammer").size() == 1 else -1.0
+	var claimable: bool = down and not _c30_loose(&"hammer")[0].has_meta(&"tool_reserved_by") and box.reserved_by(&"hammer") == null and friend.order_ai.tools.source_for(&"hammer")["type"] != "none"
+	var back_for_it: bool = await _c32_wait(func() -> bool: return friend.order_ai.tools.held == &"hammer", 90.0)
+	var fire_ref: WeakRef = weakref(fire)
+	var finished: bool = await _c32_wait(func() -> bool: return fire_ref.get_ref() == null or fire_ref.get_ref().is_queued_for_deletion() or fire_ref.get_ref().is_finished(), 90.0)
+	var returned: bool = await _c32_wait(func() -> bool: return friend.order_ai.tools.held == &"" and _c30_loose(&"hammer").is_empty(), 60.0)
+	Engine.time_scale = 1.0
+	var in_box_after: int = _c52_count(&"hammer")
+	_q("G1", "the hammer drops when a stone is picked up: me, toolbox %.1f cells off, '%s', it lies beside me and the toolbox is untouched (%s); the Builder fetching a campfire's stones set it down %s, %.0f px from him, free to be claimed %s, none put in the box" % [reach, msg, "yes" if wrong == "" else wrong, down, beside, claimable], mine_ok and down and claimable and beside < 70.0)
+	_q("G3", "the job-end return still works: he came back for the hammer %s, finished the campfire %s, then put it into the toolbox %s (hammers in boxes %d -> %d, none left lying)" % [back_for_it, finished, returned, hammers_in_box, in_box_after], back_for_it and finished and returned and in_box_after == hammers_in_box + 1)
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	friend.orders.roles.clear()
+	for n in tree.get_nodes_in_group("campfires").duplicate():
+		n.queue_free()
+	_c53_clear()
+	await _c51_frames(5)
+
+# ---- G2: every tool against every pickable thing, me and a colonist
+func _c53_table(world: Node, colony: Node, player, friend) -> void:
+	var tree: SceneTree = get_tree()
+	var Items = load("res://scripts/items.gd")
+	var PlankPiles = load("res://scripts/plank_piles.gd")
+	var WorkJobs = load("res://scripts/work_jobs.gd")
+	var box: Node2D = world.toolbox
+	_c7_ready(friend, box.position + Vector2(230.0, 170.0))
+	var base: Vector2 = _c7_free_spot(box.position + Vector2(70.0, 60.0), Vector2(100, 80))
+	var wood = await _c7_log_tree(world, base + Vector2(24.0, 10.0))
+	var bush: Node2D = (load("res://scenes/BerryBush.tscn") as PackedScene).instantiate()
+	bush.position = _c7_free_spot(box.position + Vector2(-60.0, 70.0), Vector2(40, 30))
+	world.add_child(bush)
+	var bp = load("res://scenes/Building.tscn").instantiate()
+	bp.building_type = load("res://assets/campfire_type.tres")
+	bp.position = _c7_free_spot(box.position + Vector2(-90.0, 130.0), Vector2(60, 50))
+	world.add_child(bp)
+	var crate: Node2D = world.start_crate
+	await _c51_frames(10)
+	var mine_n: int = 0
+	var theirs_n: int = 0
+	var to_box: PackedStringArray = []
+	var bad: PackedStringArray = []
+	var refused: int = 0
+	var player_things: Array = C53_ITEMS.duplicate()
+	player_things.append_array([&"large_stone", &"log", &"plank", &"berry_bush", &"another_tool", &"blade_pickup", &"basket", &"crate_take", &"take_back"])
+	# --- me
+	for tool in C53_TOOLS:
+		for thing in player_things:
+			if (tool == &"saw_blade" and thing == &"blade_pickup"):
+				continue
+			_c53_clear()
+			player._cancel_order()
+			player.dragger.drop() if player.dragger.is_dragging() else null
+			player.hands.clear()
+			player.state = player.State.FREE
+			await get_tree().process_frame
+			var at: Vector2 = base
+			var node: Node = null
+			var kind: String = "take_item"
+			match thing:
+				&"large_stone":
+					node = LargeStone.spawn(world, at)
+					kind = "drag_stone"
+				&"log":
+					node = wood
+					kind = "log"
+				&"plank":
+					node = PlankPiles.spawn_pile(world, at, 2)
+					kind = "take_plank"
+				&"berry_bush":
+					node = bush
+					kind = "pick"
+				&"another_tool":
+					node = PlankPiles.spawn_tool(&"axe" if tool != &"axe" else &"shovel", world, at)
+					kind = "take_axe" if tool != &"axe" else "take_shovel"
+				&"blade_pickup":
+					node = PlankPiles.spawn_blade(world, at)
+					kind = "take_blade"
+				&"basket":
+					node = (load("res://scenes/Basket.tscn") as PackedScene).instantiate()
+					node.position = at
+					world.add_child(node)
+					kind = "take_basket"
+				&"crate_take":
+					node = crate
+				&"take_back":
+					bp.materials_ready = {"flat_stone": 1}
+					node = bp
+					kind = "take_back_plank"
+				_:
+					node = Items.spawn(thing, world, at)
+			var stand: Vector2 = at + Vector2(0, 8)
+			if thing == &"log":
+				stand = wood.log_node().global_position + Vector2(16, 6)
+			elif thing == &"berry_bush" or thing == &"take_back":
+				stand = node.global_position + Vector2(0, 16)
+			elif thing == &"crate_take":
+				stand = crate.global_position + Vector2(0, 18)
+			elif node.has_method("interact_point"):
+				stand = node.interact_point() + Vector2(0, 6)
+			player.global_position = stand
+			if tool == &"saw_blade":
+				player.debug_hold_blade()
+				player.hands.durability = 41
+			else:
+				_c52_hold(player, tool, 41)
+			var before: String = _c52_boxes()
+			var lying_before: int = _c53_loose(tool)
+			var msg: String = ""
+			if thing == &"crate_take":
+				var entries: Array = crate.entries().filter(func(e) -> bool: return not e["kind"] in [tool, &"plank", &"saw_blade"])
+				if entries.is_empty():
+					crate.add_item(&"berry", 1)
+					entries = crate.entries().filter(func(e) -> bool: return e["kind"] == &"berry")
+				msg = player.crate_take(crate, entries[0])
+			elif thing == &"take_back":
+				# (E offers it to empty hands only: the pickup itself is called, as it would run)
+				msg = player.take_back_plank_from(bp)
+			else:
+				msg = _c30_press_e(player, kind, node)
+			mine_n += 1
+			var still: bool = (player.carrying_blade if tool == &"saw_blade" else player.held_tool == tool)
+			var label: String = "me %s + %s" % [tool, thing]
+			if _c52_boxes() != before:
+				to_box.append(label)
+			elif msg == "NOT OFFERED":
+				bad.append(label + ": not offered")
+			elif still and msg == "Hands full" and tool == &"saw_blade":
+				refused += 1
+			elif still and thing == &"crate_take" and msg != "":
+				refused += 1
+			elif still:
+				# (a crate that takes this tool swaps it for the thing: it is the crate that holds it then)
+				bad.append("%s: still held ('%s')" % [label, msg])
+			elif _c53_loose(tool) != lying_before + 1:
+				if not (thing == &"crate_take" and crate.accepts(tool)):
+					bad.append("%s: %d lying ('%s')" % [label, _c53_loose(tool), msg])
+			elif _c53_where(tool).distance_to(player.global_position) > 80.0:
+				bad.append("%s: %.0f px away" % [label, _c53_where(tool).distance_to(player.global_position)])
+			player._cancel_order()
+			if thing == &"log" and wood.logs_ready <= 0:
+				wood.return_log(wood.log_node())
+			if thing == &"basket" and is_instance_valid(node):
+				node.queue_free()
+	player._cancel_order()
+	player.dragger.drop() if player.dragger.is_dragging() else null
+	player.hands.clear()
+	player.state = player.State.FREE
+	player.position = box.position + Vector2(240.0, -10.0)
+	# --- a colonist, through the very jobs that pick things up
+	var routes: Array = []
+	for thing in C53_ITEMS:
+		routes.append([thing, "haul"])
+	routes.append_array([[&"flat_stone", "build"], [&"branch", "build"], [&"large_stone", "yard"], [&"large_stone", "build_stone"], [&"large_stone", "quarry"], [&"log", "build_log"], [&"log", "saw"], [&"plank", "haul_plank"], [&"hammer_lying", "stray"], [&"flour", "mine"], [&"flatbread", "cook"]])
+	var ai: Node = friend.order_ai
+	for tool in C53_TOOLS:
+		for route in routes:
+			var thing: StringName = route[0]
+			var how: String = route[1]
+			_c53_clear()
+			ai.release_all(true)
+			ai.dragger.drop() if ai.dragger.is_dragging() else null
+			ai.hands.clear()
+			ai.carrying = {}
+			await get_tree().process_frame
+			friend.position = box.position + Vector2(50.0, 50.0)
+			var at: Vector2 = _c7_free_spot(box.position + Vector2(150.0, 110.0), Vector2(30, 24))
+			var job = null
+			match how:
+				"haul":
+					var it = Items.spawn(thing, world, at)
+					job = WorkJobs.HaulItemJob.new().init_item(it)
+					job.setup(friend, {}, &"hauler")
+					job.phase = "to_item"
+				"build":
+					var it2 = Items.spawn(thing, world, at)
+					job = WorkJobs.BuildJob.new().init_blueprint(bp)
+					job.setup(friend, {}, &"builder")
+					job.src = {"kind": "item", "node": it2}
+					job._need_kind = thing
+					job.phase = "fetch"
+				"yard":
+					var s1 = LargeStone.spawn(world, at)
+					job = WorkJobs.StoneYardJob.new().init_stone(s1)
+					job.setup(friend, {}, &"hauler")
+					job.phase = "take"
+				"build_stone":
+					job = WorkJobs.BuildJob.new().init_blueprint(bp)
+					job.setup(friend, {}, &"builder")
+					job._stone = LargeStone.spawn(world, at)
+					job.phase = "stone_take"
+				"quarry":
+					job = WorkJobs.QuarryJob.new()
+					job.setup(friend, {}, &"builder")
+					job._stone = LargeStone.spawn(world, at)
+					job.phase = "stone_take"
+				"build_log":
+					job = WorkJobs.BuildJob.new().init_blueprint(bp)
+					job.setup(friend, {}, &"builder")
+					job._log_trunk = wood.log_node()
+					job._log_tree = wood
+					job.phase = "log_take"
+				"saw":
+					job = WorkJobs.SawJob.new()
+					job.setup(friend, {}, &"lumberjack")
+					job.pit = bp
+					job.phase = "fetch"
+				"haul_plank":
+					var pile = PlankPiles.spawn_pile(world, at, 2)
+					job = WorkJobs.HaulPlankJob.new().init_pile(pile)
+					job.setup(friend, {}, &"hauler")
+					job.phase = "to_pile"
+				"stray":
+					var loose_tool = PlankPiles.spawn_tool(&"hammer" if tool != &"hammer" else &"axe", world, at)
+					job = WorkJobs.StrayToolJob.new()
+					job.setup(friend, {}, &"hauler")
+					job.tool_node = loose_tool
+					job._kind = &"hammer" if tool != &"hammer" else &"axe"
+					job.phase = "take"
+				"mine":
+					var it3 = Items.spawn(thing, world, at)
+					job = load("res://scripts/mine_jobs.gd").MineHaulJob.new()
+					job.setup(friend, {}, &"miner")
+					job.item = it3
+					job.phase = "to_item"
+				"cook":
+					job = load("res://scripts/cook_jobs.gd").CookJob.new()
+					job.setup(friend, {}, &"cook")
+					job._item = thing
+					job.phase = "free"
+			if tool == &"saw_blade":
+				ai.set_carry(&"saw_blade", 1)
+			else:
+				ai.tools.debug_hold(tool, 41)
+				ai.tools.source_box = null
+			var before: String = _c52_boxes()
+			var lying_before: int = _c53_loose(tool)
+			job.execute(friend, 0.016)
+			theirs_n += 1
+			var label: String = "colonist %s + %s (%s)" % [tool, thing, how]
+			var still: bool = ai.tools.held == tool or ai.carrying.get("kind", &"") == tool
+			if _c52_boxes() != before or (ai.tools.held == tool and ai.tools.force_return):
+				to_box.append(label)
+			elif still:
+				bad.append(label + ": still held")
+			elif _c53_loose(tool) != lying_before + 1:
+				bad.append("%s: %d lying" % [label, _c53_loose(tool)])
+			elif _c53_where(tool).distance_to(friend.global_position) > 80.0 and thing != &"hammer_lying":
+				bad.append("%s: %.0f px away" % [label, _c53_where(tool).distance_to(friend.global_position)])
+			job.release()
+	_c53_clear()
+	ai.release_all(true)
+	ai.dragger.drop() if ai.dragger.is_dragging() else null
+	ai.hands.clear()
+	ai.carrying = {}
+	_c7_cleanup([wood])
+	bush.queue_free()
+	bp.remove_from_group("buildings")
+	bp.remove_from_group("build_blockers")
+	bp.queue_free()
+	await _c51_frames(5)
+	_q("G2", "the full table (%d tools: %s): %d combinations for me (%d things and routes) and %d for a colonist (%d job routes), %d tried in all; still going to a toolbox: %s; other faults: %s; the saw blade, which is no tool, said 'Hands full' %d times or went down at my feet" % [C53_TOOLS.size(), ", ".join(C53_TOOLS.map(func(t) -> String: return String(t))), mine_n, player_things.size(), theirs_n, routes.size(), mine_n + theirs_n, "none" if to_box.is_empty() else str(to_box), "none" if bad.is_empty() else str(bad.slice(0, 12)), refused], to_box.is_empty() and bad.is_empty() and mine_n > 150 and theirs_n > 150)
+
+# ---- G4 .. G7: the mine entrance's blueprint
+func _c53_mine(world: Node, colony: Node, player, friend) -> void:
+	var tree: SceneTree = get_tree()
+	var MineSiteLib = load("res://scripts/mine_site.gd")
+	var BlueprintText = load("res://scripts/blueprint_text.gd")
+	var HoverNames = load("res://scripts/hover_names.gd")
+	for bpx in tree.get_nodes_in_group("buildings").duplicate():
+		if bpx.state != bpx.State.BUILT:
+			bpx.remove_from_group("buildings")
+			bpx.queue_free()
+	colony.anyone.orders.tasks.clear()
+	_c53_clear()
+	var cell: Vector2i = MineSiteLib.first_site(tree)
+	var mound: Node2D = null
+	for m in tree.get_nodes_in_group("rocky_mounds"):
+		if m.cell == cell:
+			mound = m
+	if mound == null:
+		_q("G4", "no mound on this island can take a mine", false)
+		return
+	set_time(day + 1, 0.2)
+	_c7_ready(friend, mound.global_position + Vector2(160.0, 130.0))
+	player.hands.clear()
+	player.state = player.State.FREE
+	player.position = mound.global_position + Vector2(0.0, 56.0)
+	await _c51_frames(30)
+	var mounds_before: int = WaterMap.mound_cells.size()
+	var plain: String = HoverNames.name_of(mound, tree)
+	# G7: cancel
+	var first: Node2D = MineSiteLib.spawn(world, cell, false)
+	await _c51_frames(5)
+	var named_while: String = HoverNames.name_of(mound, tree)
+	var could: bool = first.can_cancel()
+	first.cancel()
+	await _c51_frames(5)
+	var restored: bool = is_instance_valid(mound) and mound.is_visible_in_tree() and mound.is_in_group("rocky_mounds") and WaterMap.mound_cells.size() == mounds_before and tree.get_nodes_in_group("mine_sites").is_empty() and not is_instance_valid(first) and mound.modulate == Color.WHITE and mound.self_modulate == Color.WHITE
+	var plain_again: String = HoverNames.name_of(mound, tree)
+	var can_again: bool = bool(MineSiteLib.check(tree, cell)["ok"])
+	_q("G7", "cancelling restores the mound: could cancel %s, then the plain mound stands %s, hover '%s' again (it was '%s', and nothing but the blueprint's name while planned %s), another order accepted %s" % [could, restored, plain_again, plain, named_while == "", can_again], could and restored and plain_again == plain and plain != "" and named_while == "" and can_again)
+	# G4: the look
+	var site: Node2D = MineSiteLib.spawn(world, cell, false)
+	var house = load("res://scenes/Building.tscn").instantiate()
+	house.building_type = load("res://assets/house_type.tres")
+	house.position = _c7_free_spot(mound.global_position + Vector2(-120.0, 90.0), Vector2(80, 60))
+	world.add_child(house)
+	await _c51_frames(10)
+	var art: String = site.texture.resource_path
+	var same_style: bool = site.self_modulate.is_equal_approx(house.self_modulate) and site.self_modulate.is_equal_approx(Color(1, 1, 1, site.ghost_alpha)) and site.modulate == house.modulate and site.material == null and house.material == null
+	var under: bool = mound.is_visible_in_tree() and mound.self_modulate.a == 1.0 and mound.global_position == site.global_position and mound.get_index() < site.get_index()
+	var site_alpha: float = site.self_modulate.a
+	var house_alpha: float = house.self_modulate.a
+	house.remove_from_group("buildings")
+	house.remove_from_group("build_blockers")
+	house.queue_free()
+	# G5: the bar and the hover text (what has been delivered is not drawn)
+	var bar: Node2D = site.mine_bar
+	var no_timber: bool = not site.has_node("Timber") and not bar.shown()
+	var text0: Array = BlueprintText.lines(site)
+	site.planks_ready = site.plank_cost
+	site.materials_ready = site.materials_cost.duplicate()
+	await _c51_frames(4)
+	var waiting_bar: bool = not bar.shown()
+	var shares: PackedStringArray = []
+	var bar_ok: bool = true
+	for i in 10:
+		site.dig()
+	await _c51_frames(3)
+	bar_ok = bar.shown() and absf(bar.share() - 10.0 / float(site.DIG_HITS)) < 0.001 and bar.active() and bar.is_visible_in_tree() and bar.z_index >= DrawLayers.LABELS - 1
+	shares.append("%.2f bright" % bar.share())
+	var alpha_mid: float = site.self_modulate.a
+	await _c51_run(bar.ACTIVE_SECONDS + 0.6)
+	bar_ok = bar_ok and bar.shown() and not bar.active()
+	shares.append("paler when left")
+	for i in 19:
+		site.dig()
+	await _c51_frames(3)
+	bar_ok = bar_ok and bar.shown() and absf(bar.share() - 29.0 / 30.0) < 0.001
+	shares.append("%.2f at 29 blows" % bar.share())
+	var alpha_late: float = site.self_modulate.a
+	var text1: Array = BlueprintText.lines(site)
+	_q("G4", "the blueprint: the mound stays drawn under it %s, %s over it at %.0f %% opacity, white, no outline, the very values of a House blueprint (%.0f %%) %s; it stays that ghost as the digging goes on (%.0f %% at 10 blows, %.0f %% at 29)" % [under, art.get_file(), site_alpha * 100.0, house_alpha * 100.0, same_style, alpha_mid * 100.0, alpha_late * 100.0], under and art.ends_with("mine_entrance.png") and same_style and absf(alpha_late - site.ghost_alpha) < 0.001)
+	_q("G5", "the bar and the hover text: no stack nodes %s; no bar before the first blow %s; the bar %s; hover '%s' / '%s' then '%s'" % [no_timber, waiting_bar, ", ".join(shares), text0[0], text0[1], text1[1]], no_timber and waiting_bar and bar_ok and text0[0] == "Mine entrance (blueprint)" and text1[0] == "Mine entrance (blueprint)")
+	# G6: nothing of a mine works before it is finished
+	var interiors_before: int = tree.get_nodes_in_group("mine_interiors").size()
+	var no_entrance: bool = tree.get_nodes_in_group("mine_entrances").is_empty() and interiors_before == 0 and site.interior == null
+	var door: Vector2 = site.global_position + Vector2(0.0, -8.0)
+	player.position = door
+	await _c51_run(1.0)
+	var walked_in: bool = player.inside_building != null or player.transitioning
+	player.position = site.global_position + Vector2(0.0, 12.0)
+	await _c51_frames(5)
+	var offered: Array = player.interaction._all_candidates().filter(func(c) -> bool: return c["node"] == site or c["kind"] == "enter").map(func(c) -> String: return c["kind"])
+	var solid: bool = load("res://scripts/footprints.gd").rect_blocked(tree, Rect2(site.global_position + Vector2(-8.0, -20.0), Vector2(16.0, 12.0)))
+	_c41_set_role(friend, &"miner", site.global_position + Vector2(40.0, 40.0))
+	Engine.time_scale = 4.0
+	var friend_in: bool = await _c32_wait(func() -> bool: return friend.order_ai.in_mine(), 8.0)
+	Engine.time_scale = 1.0
+	friend.order_ai.release_all(true)
+	friend.orders.roles.clear()
+	friend.orders.clear_work()
+	site.dig()
+	await _c51_frames(10)
+	var entrance: Node2D = tree.get_first_node_in_group("mine_entrances")
+	var done: bool = entrance != null and entrance.is_visible_in_tree() and tree.get_nodes_in_group("mine_sites").is_empty() and not WaterMap.mound_cells.has(cell) and tree.get_nodes_in_group("rocky_mounds").filter(func(mm) -> bool: return mm.cell == cell and not mm.is_queued_for_deletion()).is_empty()
+	var solid_now: bool = done and entrance.modulate == Color.WHITE and entrance.self_modulate == Color.WHITE and entrance._sprite.modulate.a == 1.0 and entrance._sprite.self_modulate.a == 1.0
+	var named: String = HoverNames.name_of(entrance, tree) if done else ""
+	var goes_in: bool = false
+	var lit: bool = false
+	if done:
+		lit = tree.get_nodes_in_group("mine_interiors").size() == 1
+		player.hands.clear()
+		player.state = player.State.FREE
+		player.position = entrance.global_position + Vector2(0.0, -8.0)
+		goes_in = await _c7_wait(func() -> bool: return player.inside_building == entrance and not player.transitioning, 8.0)
+		player.request_leave()
+		await _c7_wait(func() -> bool: return player.inside_building == null and not player.transitioning, 8.0)
+	_q("G6", "before completion: no entrance, no underground map or light %s, walking into its doorway does nothing %s, E offers %s, it is solid %s, a Miner did not go in %s; the last blow puts the entrance where the mound was %s at full opacity %s, hover '%s', the underground map and its light made now %s, and I walk in %s" % [no_entrance, not walked_in, str(offered), solid, not friend_in, done, solid_now, named, lit, goes_in], no_entrance and not walked_in and offered.has("mine_site_note") and not offered.has("enter") and solid and not friend_in and done and solid_now and named == "Mine entrance" and lit and goes_in)
+	await _c51_frames(5)
+
+# ---- G8 .. G11: the ocean
+func _c53_ocean(world: Node) -> void:
+	var layer: Node = get_tree().get_first_node_in_group("water_layer")
+	var Layer = load("res://scripts/water_layer.gd")
+	var steps: int = Layer.OCEAN_STEPS
+	var shallow_cells: int = Layer.OCEAN_SHALLOW_CELLS
+	var deep_cells: int = Layer.OCEAN_DEEP_CELLS
+	var sides: Array = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	# the distances, walked here once more from the tiles
+	var dist: Dictionary = {}
+	var queue: Array = []
+	var cells: Array = []
+	for y in WaterMap.rows:
+		for x in WaterMap.cols:
+			var c: Vector2i = Vector2i(x, y) + WaterMap.origin
+			cells.append(c)
+			var k: int = WaterMap.kind_at_tile(c)
+			if k == WaterMap.LAND or k == WaterMap.SHALLOW:
+				dist[c] = 0
+				queue.append(c)
+	var head: int = 0
+	while head < queue.size():
+		var c: Vector2i = queue[head]
+		head += 1
+		for d in sides:
+			var n: Vector2i = c + d
+			if not dist.has(n) and n.x >= WaterMap.origin.x and n.y >= WaterMap.origin.y and n.x < WaterMap.origin.x + WaterMap.cols and n.y < WaterMap.origin.y + WaterMap.rows:
+				dist[n] = int(dist[c]) + 1
+				queue.append(n)
+	var wrong_dist: int = 0
+	var wrong_level: int = 0
+	var count: Array = []
+	count.resize(steps + 2)
+	count.fill(0)
+	var lighter: int = 0
+	var kept: int = 0
+	var farthest: int = 0
+	for c in cells:
+		if not WaterMap.is_salt(c):
+			continue
+		var d: int = int(dist[c])
+		farthest = maxi(farthest, d)
+		if d != WaterMap.sea_distance_at(c):
+			wrong_dist += 1
+		var level: int = layer.level_of(c)
+		count[level] += 1
+		var band: int = 0 if d <= shallow_cells else (steps + 1 if d >= deep_cells else 1 + (d - shallow_cells - 1) * steps / (deep_cells - shallow_cells - 1))
+		var edge: bool = sides.any(func(o) -> bool: return int(dist.get(c + o, 0)) > 0 and Layer.ocean_band(int(dist.get(c + o, 0))) < band)
+		if layer._pieces.has(c):
+			wrong_level += 0 if level == 0 else 1
+		elif band > 0 and edge:
+			if level == band - 1:
+				lighter += 1
+			elif level == band:
+				kept += 1
+			else:
+				wrong_level += 1
+		elif level != band:
+			wrong_level += 1
+	# the pictures: the two files at the ends, even blends between
+	var textures: Array = layer._ocean_textures
+	var a: Image = layer._shallow.get_image()
+	var b: Image = layer._deep.get_image()
+	a.convert(Image.FORMAT_RGBA8)
+	b.convert(Image.FORMAT_RGBA8)
+	var blend_off: int = 0
+	var means: PackedStringArray = []
+	var last: float = 2.0
+	var darker: bool = true
+	for k in textures.size():
+		var img: Image = textures[k].get_image()
+		img.convert(Image.FORMAT_RGBA8)
+		var sum: float = 0.0
+		for y in img.get_height():
+			for x in img.get_width():
+				var want: Color = a.get_pixel(x, y).lerp(b.get_pixel(x, y), float(k) / float(steps + 1))
+				var got: Color = img.get_pixel(x, y)
+				if absf(got.r - want.r) > 0.006 or absf(got.g - want.g) > 0.006 or absf(got.b - want.b) > 0.006:
+					blend_off += 1
+				sum += got.get_luminance()
+		var mean: float = sum / float(img.get_width() * img.get_height())
+		darker = darker and mean < last
+		last = mean
+		means.append("%.2f" % mean)
+	var used: int = count.filter(func(n) -> bool: return n > 0).size()
+	_q("G8", "the ocean's bands (shallow up to %d cells, deep from %d, %d steps between): %d bands used of %d, cells per band shallow to deep %s, farthest sea cell %d cells out; distances differing from a second walk %d, cells in the wrong band %d; at the band edges the fixed hash drew %d cells in the lighter band and %d in their own; brightness per picture %s (each darker %s), pixels off an exact blend %d" % [shallow_cells, deep_cells, steps, used, steps + 2, str(count), farthest, wrong_dist, wrong_level, lighter, kept, ", ".join(means), darker, blend_off], used == steps + 2 and textures.size() == steps + 2 and wrong_dist == 0 and wrong_level == 0 and lighter > 0 and kept > 0 and darker and blend_off == 0)
+	await _c53_seams(layer)
+	# G10: fresh water
+	var fresh: int = 0
+	var fresh_wrong: int = 0
+	for c in cells:
+		if WaterMap.is_fresh(c):
+			fresh += 1
+			if layer.texture_for(c) != layer._shallow or layer.level_of(c) != 0 or WaterMap.sea_distance_at(c) != 0:
+				fresh_wrong += 1
+	_q("G10", "fresh water is unchanged: %d cells of the stream and spring, drawn with the shallow picture itself, %d otherwise" % [fresh, fresh_wrong], fresh > 0 and fresh_wrong == 0)
+	# G11: what is water, and for whom
+	var rules_wrong: int = 0
+	var salt: int = 0
+	for c in cells:
+		var k: int = WaterMap.kind_at_tile(c)
+		var sea: bool = k == WaterMap.SEA or k == WaterMap.DEEP
+		salt += 1 if sea else 0
+		if WaterMap.is_ocean(c) != sea or WaterMap.is_salt(c) != sea or (sea and WaterMap.water_type(c) != IslandGen.WATER_SALT):
+			rules_wrong += 1
+	var base: String = OS.get_environment("BASE_ISLANDS")
+	var compared: int = 0
+	var differ: int = 0
+	if base != "" and FileAccess.file_exists(base):
+		for line in FileAccess.get_file_as_string(base).split("\n", false):
+			var parts: PackedStringArray = line.split(" ")
+			var r: Dictionary = IslandGen.build_island(int(parts[1]), {"margin": int(parts[0])})
+			compared += 1
+			if var_to_str([r["tiles"], r["water_type"], r["stream"], r["spring"], r["mouth"], r["boulders"], r["mounds"], r["clay"]]).md5_text() != parts[2]:
+				differ += 1
+	var PierLib = load("res://scripts/pier.gd")
+	var pier_sites: int = 0
+	for c in cells:
+		if WaterMap.kind_at_tile(c) == WaterMap.LAND:
+			for dir in [-1, 1]:
+				if WaterMap.is_ocean(c + Vector2i(0, dir)) and bool(PierLib.check(get_tree(), c, dir, 5)["ok"]):
+					pier_sites += 1
+	_q("G11", "ship, rowboat, pier and landing rules read the same water: %d sea cells, %d where is_ocean / is_salt / water_type disagree with the tiles; %d islands (seeds 1-40, margins 5 and 12) compared with the layouts recorded before the change: %d differ; a 5-cell pier is accepted at %d places here" % [salt, rules_wrong, compared, differ, pier_sites], rules_wrong == 0 and compared == 80 and differ == 0 and pier_sites > 0)
+
+# ---- G9: the water layer drawn alone, at 1x, 2x and 3x: every pixel over water opaque and one of the pictures' own colours (no seam, no gap, no smoothing), the same on every frame
+func _c53_seams(layer: Node) -> void:
+	var palette: Dictionary = {}
+	var pictures: Array = layer._ocean_textures.duplicate()
+	for key in layer._shore_textures:
+		if layer._shore_textures[key] != null:
+			pictures.append(layer._shore_textures[key])
+	for t in pictures:
+		var img: Image = t.get_image()
+		img.convert(Image.FORMAT_RGBA8)
+		for y in img.get_height():
+			for x in img.get_width():
+				palette[img.get_pixel(x, y).to_rgba32()] = true
+	var vp := SubViewport.new()
+	vp.size = Vector2i(480, 270)
+	vp.transparent_bg = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
+	add_child(vp)
+	var copy: Node2D = (load("res://scripts/water_layer.gd") as GDScript).new()
+	vp.add_child(copy)
+	copy.remove_from_group("water_layer")
+	var cam := Camera2D.new()
+	vp.add_child(cam)
+	cam.make_current()
+	# looking at a stretch with several bands in it: a cell of the middle step
+	var look := Vector2.ZERO
+	for c in copy._levels:
+		if copy.level_of(c) == 2:
+			look = (Vector2(c) * 32.0 + Vector2(16.0, 16.0)).round()
+			break
+	var lines: PackedStringArray = []
+	var ok: bool = true
+	var same_levels: Dictionary = copy._levels.duplicate()
+	copy._find_levels()
+	var fixed: bool = copy._levels == same_levels and copy._levels == layer._levels
+	for zoom in [1, 2, 3]:
+		cam.zoom = Vector2(zoom, zoom)
+		var shots: Array = []
+		for shot in 3:
+			copy.set_process(false)
+			cam.position = look
+			copy.queue_redraw()
+			for i in 3:
+				await RenderingServer.frame_post_draw
+			shots.append(vp.get_texture().get_image())
+		var img: Image = shots[0]
+		img.convert(Image.FORMAT_RGBA8)
+		var checked: int = 0
+		var gaps: int = 0
+		var strange: int = 0
+		for y in img.get_height():
+			for x in img.get_width():
+				var world_px: Vector2 = look + (Vector2(x + 0.5, y + 0.5) - Vector2(240.0, 135.0)) / float(zoom)
+				# (only the map's own water: past its edge nothing is drawn, and the camera never goes there)
+				var wt: Vector2i = WaterMap.tile_of(world_px)
+				if wt.x < WaterMap.origin.x or wt.y < WaterMap.origin.y or wt.x >= WaterMap.origin.x + WaterMap.cols or wt.y >= WaterMap.origin.y + WaterMap.rows or not WaterMap.is_water(wt):
+					continue
+				checked += 1
+				var p: Color = img.get_pixel(x, y)
+				if p.a < 0.999:
+					gaps += 1
+				elif not palette.has(p.to_rgba32()):
+					strange += 1
+		var steady: bool = shots[1].get_data() == shots[0].get_data() and shots[2].get_data() == shots[0].get_data()
+		var shot_path: String = OS.get_environment("SHOTS")
+		if shot_path != "":
+			img.save_png(shot_path + "/ocean_%dx.png" % zoom)
+		lines.append("%dx: %d water pixels, %d gaps, %d colours not in the pictures, three frames identical %s" % [zoom, checked, gaps, strange, steady])
+		ok = ok and checked > 20000 and gaps == 0 and strange == 0 and steady
+	vp.queue_free()
+	_q("G9", "no seams and no shimmering of the bands: %s; the dither works out the same every time %s (the water's own 0.7 s mirror shimmer is as it was)" % ["; ".join(lines), fixed], ok and fixed)
+
+# ---- G12: the picture and sound files
+func _c53_files() -> void:
+	var base: String = OS.get_environment("BASE_ART")
+	var compared: int = 0
+	var changed: PackedStringArray = []
+	if base != "" and FileAccess.file_exists(base):
+		for line in FileAccess.get_file_as_string(base).split("\n", false):
+			var hash_text: String = line.substr(0, 64)
+			var path: String = line.substr(64).strip_edges().trim_prefix("*")
+			compared += 1
+			if FileAccess.get_sha256("res://" + path) != hash_text:
+				changed.append(path)
+	_q("G12", "your art files are unchanged: %d picture and sound files compared with their fingerprints from before the work, changed: %s" % [compared, "none" if changed.is_empty() else str(changed)], compared > 300 and changed.is_empty())
+
+# ==== World 54 (LANDED=1, BB_NO_FEAR=1, a real window, the world in a SubViewport as in the game: the harness sets SUBVP=1, so a pushed mouse motion really hovers): a blueprint looks like a blueprint when it is ordered (marked), the mine from the order to the finished entrance, cancelling ===========
+var _c54_view: SubViewport = null
+var _c54_cam: Camera2D = null
+
+func _self_check_world54() -> void:
+	var world: Node = get_parent()
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if world.get("start_crate") == null or colony == null or get_viewport() == get_tree().root:
+		_q("M1", "this world is not a landed one in a SubViewport (run with LANDED=1 SUBVP=1)", false)
+		return
+	var tree: SceneTree = get_tree()
+	var quiet: Array = _c7_quiet_npcs(world, true)
+	var guard_was: bool = PlankGuard.enabled
+	PlankGuard.enabled = false
+	for i in 20:
+		await get_tree().process_frame
+	var player = world.get_node("MainCharacter")
+	var friend = colony.colonists[0]
+	friend.order_ai.release_all(true)
+	friend.orders.roles.clear()
+	friend.orders.clear_work()
+	colony.ship.next_arrival = 1.0e12
+	var guard = tree.get_first_node_in_group("held_item_guard")
+	if guard != null:
+		guard.count_check = false
+	var tint: Node = world.get_node_or_null("DayNightTint")
+	if tint != null:
+		tint.visible = false
+	# a second view of the same world, without the interface on it: what the world itself draws
+	_c54_view = SubViewport.new()
+	_c54_view.size = Vector2i(480, 270)
+	_c54_view.world_2d = get_viewport().world_2d
+	_c54_view.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
+	_c54_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(_c54_view)
+	_c54_cam = Camera2D.new()
+	_c54_view.add_child(_c54_cam)
+	_c54_cam.make_current()
+	await _c54_others(world, colony, player)
+	await _c54_mine(world, colony, player, friend)
+	_c54_view.queue_free()
+	if tint != null:
+		tint.visible = true
+	PlankGuard.enabled = guard_was
+	_c7_quiet_npcs(world, false, quiet)
+
+func _c54_grab() -> Image:
+	for i in 3:
+		await RenderingServer.frame_post_draw
+	var img: Image = _c54_view.get_texture().get_image()
+	img.convert(Image.FORMAT_RGBA8)
+	return img
+
+# The screen pixels (in the second view, zoom 1) of a sprite's opaque picture.
+func _c54_pixels(sprite: Sprite2D) -> Array:
+	var pic: Image = sprite.texture.get_image()
+	pic.convert(Image.FORMAT_RGBA8)
+	var corner: Vector2 = sprite.global_position + sprite.offset - (Vector2(pic.get_size()) * 0.5 if sprite.centered else Vector2.ZERO)
+	var out: Array = []
+	for y in pic.get_height():
+		for x in pic.get_width():
+			if pic.get_pixel(x, y).a < 0.99:
+				continue
+			var s := Vector2i(((corner + Vector2(x + 0.5, y + 0.5) - _c54_cam.position) + Vector2(240, 135)).floor())
+			if s.x >= 0 and s.y >= 0 and s.x < 480 and s.y < 270:
+				out.append([s, pic.get_pixel(x, y)])
+	return out
+
+# How opaque `sprite`'s picture is on screen: with it (A) and with `hide` not drawn (B), the least-squares share of (picture - B) found in (A - B) over the picture's opaque pixels.
+# {"alpha", "shot" (A), "pixels"}.
+func _c54_alpha(sprite: Sprite2D, hide: CanvasItem) -> Dictionary:
+	_c54_cam.zoom = Vector2.ONE
+	var a: Image = await _c54_grab()
+	hide.visible = false
+	var b: Image = await _c54_grab()
+	hide.visible = true
+	var pixels: Array = _c54_pixels(sprite)
+	var num: float = 0.0
+	var den: float = 0.0
+	for p in pixels:
+		var e: Color = p[1]
+		var pa: Color = a.get_pixelv(p[0])
+		var pb: Color = b.get_pixelv(p[0])
+		var d := Vector3(e.r - pb.r, e.g - pb.g, e.b - pb.b)
+		# (a pixel that is the same with it and without it has something lying over it: it tells nothing about the picture)
+		if d.length() < 0.12 or pa == pb:
+			continue
+		num += Vector3(pa.r - pb.r, pa.g - pb.g, pa.b - pb.b).dot(d)
+		den += d.length_squared()
+	return {"alpha": num / den if den > 0.0 else -1.0, "shot": a, "pixels": pixels}
+
+# The mine's spot at 1x, 2x and 3x, for the check picture (SHOTS names the folder).
+func _c54_picture(name_text: String, centre: Vector2) -> void:
+	var folder: String = OS.get_environment("SHOTS")
+	if folder == "":
+		return
+	var was: Vector2 = _c54_cam.position
+	for zoom in [1, 2, 3]:
+		_c54_cam.position = centre.round()
+		_c54_cam.zoom = Vector2(zoom, zoom)
+		var img: Image = await _c54_grab()
+		img.get_region(Rect2i(120, 60, 240, 150)).save_png("%s/m54_%s_%dx.png" % [folder, name_text, zoom])
+	_c54_cam.zoom = Vector2.ONE
+	_c54_cam.position = was
+
+# The hover lines on the screen over a blueprint when the mouse is on it ("" when nothing shows).
+func _c54_hover(target: Node2D) -> String:
+	var at: Vector2 = _c50_screen(target.global_position + Vector2(0.0, -14.0))
+	var ev := InputEventMouseMotion.new()
+	ev.position = at
+	ev.global_position = at
+	get_viewport().push_input(ev, true)
+	await _c50_frames(20)
+	var progress: Node = get_tree().get_first_node_in_group("work_progress")
+	var overlay: Node = progress.overlay_for(target)
+	var label = Ui._world_labels.get(["overlay_blueprint", overlay.get_instance_id()])
+	var out: String = String(label.text).replace("\n", " / ") if label != null and is_instance_valid(label) and label.visible else ""
+	var away := InputEventMouseMotion.new()
+	away.position = Vector2(4, 4)
+	away.global_position = away.position
+	get_viewport().push_input(away, true)
+	await _c50_frames(3)
+	return out
+
+func _c54_mound(cell: Vector2i) -> Node2D:
+	for m in get_tree().get_nodes_in_group("rocky_mounds"):
+		if m.cell == cell and not m.is_queued_for_deletion():
+			return m
+	return null
+
+# The order as a player gives it: a click on the mound, a click on 'Dig mine entrance'. The new blueprint, or null.
+func _c54_order(player, mound: Node2D) -> Node2D:
+	player.position = mound.global_position + Vector2(0.0, 50.0)
+	await _c51_frames(40)
+	await _c50_click(_c50_screen(mound.hover_rect().get_center()))
+	await _c51_frames(8)
+	if not mound.panel.is_open or not is_instance_valid(mound.panel._button):
+		return null
+	for down in [true, false]:
+		var press := InputEventMouseButton.new()
+		press.button_index = MOUSE_BUTTON_LEFT
+		press.pressed = down
+		press.position = mound.panel._button.get_global_rect().get_center()
+		press.global_position = press.position
+		get_tree().root.push_input(press, true)
+	await _c51_frames(8)
+	return get_tree().get_first_node_in_group("mine_sites")
+
+func _c54_loose_logs(near: Vector2, reach: float = 120.0) -> Array:
+	return get_tree().get_nodes_in_group("trees").filter(func(t) -> bool: return t.is_delimbed() and t.logs_ready > 0 and not t.canopy.visible and t.global_position.distance_to(near) <= reach)
+
+# The loose logs there go, log and holder both (a log that was dragged and put down no longer hangs under its holder).
+func _c54_clear_logs(near: Vector2, reach: float) -> void:
+	for t in _c54_loose_logs(near, 1.0e9):
+		var trunk: Node2D = t.log_node()
+		if t.global_position.distance_to(near) > reach and (trunk == null or trunk.global_position.distance_to(near) > reach):
+			continue
+		if trunk != null:
+			trunk.queue_free()
+		t.queue_free()
+
+# Every log picture lying or standing within `reach`, whatever holds it (trees that stand have theirs inside the crown and are left out).
+func _c54_logs_drawn(near: Vector2, reach: float) -> int:
+	return get_tree().get_nodes_in_group("heavy_items").filter(func(n) -> bool: return not n.is_queued_for_deletion() and n.is_visible_in_tree() and n.global_position.distance_to(near) <= reach and not (n.get_parent().is_in_group("trees") and n.get_parent().is_standing())).size()
+
+func _c54_stacks(near: Vector2, reach: float = 64.0) -> int:
+	var n: int = _c54_loose_logs(near, reach).size()
+	for g in ["plank_piles", "ground_items", "large_stones"]:
+		for it in get_tree().get_nodes_in_group(g):
+			if not it.is_queued_for_deletion() and it.global_position.distance_to(near) <= reach and not (g == "ground_items" and it.kind in [&"pickaxe", &"flat_stone", &"branch"]):
+				n += 1
+	return n
+
+# ---- M10: every other blueprint, marked as the game marks it
+func _c54_others(world: Node, colony: Node, player) -> void:
+	var tree: SceneTree = get_tree()
+	var build: Node = tree.get_first_node_in_group("build_mode")
+	var marks: Node = tree.get_first_node_in_group("designation_mode")
+	var Dis = load("res://scripts/dismantle.gd")
+	_c53_clear()
+	await _c51_frames(3)
+	# (the water's shimmer is stopped while pictures are compared: it changes pixels on its own beat, under a see-through pier too)
+	var water: Node = tree.get_first_node_in_group("water_layer")
+	water.set_process(false)
+	# (and nobody walks through the picture)
+	for walker in colony.colonists:
+		walker.process_mode = Node.PROCESS_MODE_DISABLED
+	var spot: Vector2 = _c7_free_spot(Vector2(330, 330), Vector2(150, 110)).round()
+	player.position = spot + Vector2(0.0, 110.0)
+	_c54_cam.position = spot
+	var rows: PackedStringArray = []
+	var faults: PackedStringArray = []
+	var back_faults: PackedStringArray = []
+	for type in build.building_types:
+		if type.mine_site or type.pier:
+			continue
+		var node = (type.scene if type.scene != null else load("res://scenes/Building.tscn")).instantiate()
+		if "building_type" in node:
+			node.building_type = type
+		elif "starts_built" in node:
+			node.starts_built = false
+		node.position = spot
+		world.add_child(node)
+		await _c51_frames(6)
+		if not node is Sprite2D:
+			# (the pit saw: marked ground, then the hole; its finished picture only when it is built)
+			var unbuilt: bool = not node.static_sprite.visible and node.marked_sprite.visible
+			if not unbuilt:
+				faults.append("%s shows its finished picture" % type.type_name)
+			rows.append("%s marked ground" % type.type_name)
+			node.remove_from_group("pit_saws")
+			node.remove_from_group("build_blockers")
+			node.queue_free()
+			await _c51_frames(4)
+			continue
+		var empty: Image = await _c54_grab()
+		colony.anyone.orders.ensure_task(&"build")["blueprints"].append(node)
+		marks._watch(node)
+		await _c51_frames(6)
+		var read: Dictionary = await _c54_alpha(node, node)
+		var changed: int = read["pixels"].filter(func(p) -> bool: return read["shot"].get_pixelv(p[0]) != empty.get_pixelv(p[0])).size()
+		# everything delivered: the picture is the same (nothing delivered is drawn)
+		await _c51_frames(30)
+		var later: Image = await _c54_grab()
+		node.planks_ready = node.plank_cost
+		node.materials_ready = node.materials_cost.duplicate()
+		await _c51_frames(6)
+		var full: Image = await _c54_grab()
+		# (round the blueprint, leaving out whatever changes by itself between two grabs with nothing delivered)
+		var new_pixels: int = 0
+		for y in range(135 - 60, 135 + 30):
+			for x in range(240 - 60, 240 + 60):
+				if read["shot"].get_pixel(x, y) == later.get_pixel(x, y) and full.get_pixel(x, y) != later.get_pixel(x, y):
+					new_pixels += 1
+		var drawn: bool = new_pixels > 0
+		if drawn and OS.get_environment("SHOTS") != "":
+			for pair in [["a_marked", read["shot"]], ["b_later", later], ["c_full", full]]:
+				pair[1].save_png("%s/m54_diff_%s_%s.png" % [OS.get_environment("SHOTS"), type.type_name, pair[0]])
+		if node.material == null or changed != 0 or absf(float(read["alpha"]) - node.ghost_alpha) > 0.04 or drawn:
+			faults.append("%s: marked %s, %d picture pixels changed by the mark, opacity %.2f, delivered materials drawn %s (%d pixels)" % [type.type_name, node.material != null, changed, read["alpha"], drawn, new_pixels])
+		rows.append("%s %.2f" % [type.type_name, read["alpha"]])
+		marks.clear_designation(node)
+		# taking back: a large stone or a log comes out onto the rope, never into the hands as an item
+		for k in node.materials_cost:
+			node.planks_ready = 0
+			node.materials_ready = {k: 1}
+			player.dragger.drop() if player.dragger.is_dragging() else null
+			player.hands.clear()
+			var msg: String = player.take_back_plank_from(node)
+			var good: bool = (player.dragger.is_dragging() and String(player.dragger.heavy_kind()) == k and player.held_tool == &"") if k in ["large_stone", "log"] else (player.held_tool == StringName(k))
+			if msg != "" or not good:
+				back_faults.append("%s %s: '%s' held '%s'" % [type.type_name, k, msg, player.held_tool])
+			if player.dragger.is_dragging():
+				player.drop_log()
+				_c54_clear_logs(spot, 200.0)
+			player.hands.clear()
+		node.materials_ready = {}
+		node.cancel()
+		await _c51_frames(3)
+		_c53_clear()
+		await _c51_frames(2)
+	# the pier: planks drawn by itself, over the sea
+	var PierLib = load("res://scripts/pier.gd")
+	var shore := Vector2i(-9999, 0)
+	var dir: int = 0
+	for y in range(WaterMap.origin.y, WaterMap.origin.y + WaterMap.rows):
+		for x in range(WaterMap.origin.x, WaterMap.origin.x + WaterMap.cols):
+			for d in [-1, 1]:
+				var c := Vector2i(x, y)
+				if shore.x == -9999 and WaterMap.kind_at_tile(c) == WaterMap.LAND and WaterMap.is_ocean(c + Vector2i(0, d)) and bool(PierLib.check(tree, c, d, 5)["ok"]):
+					shore = c
+					dir = d
+	var pier = load("res://scenes/Building.tscn").instantiate()
+	pier.building_type = load("res://assets/pier_type.tres")
+	pier.pier_shore = shore
+	pier.pier_dir = dir
+	pier.pier_length = 5
+	pier.position = (Vector2(shore) + Vector2(0.5, 1.0)) * 32.0
+	world.add_child(pier)
+	_c54_cam.position = pier.footprint_rect().get_center().round()
+	await _c51_frames(8)
+	var plank_at := Vector2i(((Vector2(pier.pier_cells()[2]) + Vector2(0.5, 0.5)) * 32.0 - _c54_cam.position + Vector2(240, 135)).round())
+	var p0: Color = (await _c54_grab()).get_pixelv(plank_at)
+	colony.anyone.orders.ensure_task(&"build")["blueprints"].append(pier)
+	marks._watch(pier)
+	await _c51_frames(8)
+	var p1: Color = (await _c54_grab()).get_pixelv(plank_at)
+	if pier.material == null or p0 != p1:
+		faults.append("Pier: a plank pixel %s unmarked, %s marked" % [p0.to_html(false), p1.to_html(false)])
+	rows.append("Pier plank pixel %s marked and unmarked" % p1.to_html(false))
+	marks.clear_designation(pier)
+	water.set_process(true)
+	for walker in colony.colonists:
+		walker.process_mode = Node.PROCESS_MODE_INHERIT
+	pier.cancel()
+	colony.anyone.orders.tasks.clear()
+	await _c51_frames(4)
+	_q("M10", "the other blueprints, marked for a build task as the game does it, still look like blueprints (rendered opacity): %s; faults: %s; taking materials back from each: %s" % [", ".join(rows), "none" if faults.is_empty() else str(faults), "all come out right (large stones onto the rope)" if back_faults.is_empty() else str(back_faults)], faults.is_empty() and back_faults.is_empty() and rows.size() >= 13)
+
+# ---- M1 .. M9: the mine
+func _c54_mine(world: Node, colony: Node, player, friend) -> void:
+	var tree: SceneTree = get_tree()
+	var MineSiteLib = load("res://scripts/mine_site.gd")
+	var BlueprintText = load("res://scripts/blueprint_text.gd")
+	var HoverNames = load("res://scripts/hover_names.gd")
+	var Dis = load("res://scripts/dismantle.gd")
+	var Entrance = load("res://scripts/mine_entrance.gd")
+	for bpx in tree.get_nodes_in_group("buildings").duplicate():
+		if bpx.state != bpx.State.BUILT:
+			bpx.remove_from_group("buildings")
+			bpx.queue_free()
+	colony.anyone.orders.tasks.clear()
+	_c53_clear()
+	var cell: Vector2i = MineSiteLib.first_site(tree)
+	var mound: Node2D = _c54_mound(cell)
+	if mound == null:
+		_q("M1", "no mound on this island can take a mine", false)
+		return
+	set_time(day + 1, 0.12)
+	_c7_ready(friend, mound.global_position + Vector2(170.0, 140.0))
+	friend.process_mode = Node.PROCESS_MODE_DISABLED
+	player.hands.clear()
+	player.state = player.State.FREE
+	var at: Vector2 = mound.global_position
+	var centre: Vector2 = at + Vector2(0.0, -16.0)
+	_c54_cam.position = centre.round()
+	await _c51_frames(10)
+	var mounds_before: int = WaterMap.mound_cells.size()
+	var plain_name: String = HoverNames.name_of(mound, tree)
+	await _c54_picture("1mound", centre)
+	var all_before: Dictionary = {}
+	for n in world.find_children("*", "", true, false):
+		all_before[n.get_instance_id()] = true
+	# --- the order
+	var site: Node2D = await _c54_order(player, mound)
+	if site == null:
+		_q("M1", "the order through the mound's panel made no blueprint", false)
+		return
+	var made: PackedStringArray = []
+	var real_ones: int = 0
+	for n in world.find_children("*", "", true, false):
+		if n.get_script() == Entrance or n is MineInterior:
+			real_ones += 1
+		if not all_before.has(n.get_instance_id()) and n is Node2D and (n == site or n.get_parent() == site):
+			made.append(String(n.name))
+	_q("M1", "at order time there is no real mine entrance building: %d entrance or underground nodes, %d in the entrance group; what was made: a blueprint '%s' (%s) with %s" % [real_ones, tree.get_nodes_in_group("mine_entrances").size(), site.name, site.get_script().resource_path.get_file(), ", ".join(made)], real_ones == 0 and tree.get_nodes_in_group("mine_entrances").is_empty() and site.get_script().resource_path.ends_with("building.gd") and site.state != site.State.BUILT)
+	var shown: bool = is_instance_valid(mound) and mound.is_visible_in_tree() and mound._sprite.is_visible_in_tree() and mound.modulate == Color.WHITE and mound._sprite.self_modulate == Color.WHITE and mound.get_index() < site.get_index()
+	_q("M2", "the mound stays visible and unchanged under the blueprint: sprite '%s' visible %s at full opacity, drawn before the blueprint %s, still one of the island's mounds %s" % [mound._sprite.texture.resource_path.get_file(), mound._sprite.is_visible_in_tree(), mound.get_index() < site.get_index(), WaterMap.mound_cells.has(cell)], shown and WaterMap.mound_cells.has(cell))
+	player.position = at + Vector2(0.0, 70.0)
+	await _c51_frames(10)
+	var house = load("res://scenes/Building.tscn").instantiate()
+	house.building_type = load("res://assets/house_type.tres")
+	house.position = _c7_free_spot(at + Vector2(-130.0, 100.0), Vector2(80, 60))
+	world.add_child(house)
+	await _c51_frames(8)
+	var house_mod: Color = house.self_modulate
+	house.remove_from_group("buildings")
+	house.remove_from_group("build_blockers")
+	house.queue_free()
+	await _c51_frames(3)
+	var ordered_mod: Color = site.self_modulate
+	var ordered: Dictionary = await _c54_alpha(site, site)
+	var shader_path: String = site.material.shader.resource_path.get_file() if site.material != null else "none"
+	await _c54_picture("2ordered", centre)
+	var hover_ordered: String = await _c54_hover(site)
+	var name_planned: String = HoverNames.name_of(mound, tree)
+	# --- cancel with nothing delivered (E, empty hands)
+	player.position = site.interact_point() + Vector2(0.0, 10.0)
+	player.hands.clear()
+	await _c51_frames(5)
+	var cancel_said: String = _c30_press_e(player, "cancel_blueprint", site)
+	await _c51_frames(8)
+	var restored_empty: bool = _c54_mound(cell) != null and mound.is_visible_in_tree() and tree.get_nodes_in_group("mine_sites").is_empty() and WaterMap.mound_cells.size() == mounds_before and colony.anyone.orders.task_of(&"build").get("blueprints", []).is_empty() and HoverNames.name_of(mound, tree) == plain_name and _c54_stacks(at) == 0
+	# --- with materials delivered: taken back by hand, like any blueprint's
+	_c53_clear()
+	site = await _c54_order(player, mound)
+	site.planks_ready = 2
+	site.materials_ready = {"log": 1}
+	await _c51_frames(5)
+	var hover_partial: String = await _c54_hover(site)
+	var drawn_nothing: bool = site.get_children().all(func(ch) -> bool: return ch is StaticBody2D or ch == site.mine_bar) and not site.mine_bar.shown() and _c54_stacks(at) == 0
+	var part: Dictionary = await _c54_alpha(site, site)
+	var same_shot: bool = part["pixels"].all(func(p) -> bool: return part["shot"].get_pixelv(p[0]) == ordered["shot"].get_pixelv(p[0]))
+	var taken: PackedStringArray = []
+	var log_ok: bool = false
+	for i in 3:
+		player.position = site.interact_point() + Vector2(0.0, 12.0)
+		player.dragger.drop() if player.dragger.is_dragging() else null
+		player.hands.clear()
+		await _c51_frames(4)
+		_c30_press_e(player, "take_back_plank", site)
+		await _c51_frames(3)
+		if player.carrying_planks == 1:
+			taken.append("plank in hand")
+		elif player.dragging_log():
+			taken.append("log on the rope")
+			player.drop_log()
+			await _c51_frames(3)
+			var lying: Array = _c54_loose_logs(player.position)
+			log_ok = lying.size() == 1 and player.held_tool == &"" and player.interaction._all_candidates().any(func(c) -> bool: return c["kind"] == "log" and c["node"] == lying[0])
+		player.hands.clear()
+		_c53_clear()
+		_c54_clear_logs(at, 200.0)
+		await _c51_frames(3)
+	_c30_press_e(player, "cancel_blueprint", site)
+	await _c51_frames(8)
+	var restored_taken: bool = _c54_mound(cell) != null and tree.get_nodes_in_group("mine_sites").is_empty() and HoverNames.name_of(mound, tree) == plain_name
+	# --- dismantled with the hammer with materials in it
+	site = await _c54_order(player, mound)
+	site.planks_ready = 2
+	site.materials_ready = {"log": 1}
+	player.hands.clear()
+	player.debug_hold(&"hammer")
+	var presses: int = 0
+	while presses < 40:
+		presses += 1
+		if bool(Dis.hit(tree, site)["finished"]):
+			break
+	await _c51_frames(10)
+	var planks_back: int = 0
+	for pile in tree.get_nodes_in_group("plank_piles"):
+		if pile.global_position.distance_to(at) < 120.0:
+			planks_back += pile.count
+	var logs_back: int = _c54_loose_logs(at).size()
+	var bad_items: int = tree.get_nodes_in_group("ground_items").filter(func(g) -> bool: return g.kind == &"log").size()
+	var restored_dis: bool = _c54_mound(cell) != null and mound.is_visible_in_tree() and tree.get_nodes_in_group("mine_sites").is_empty() and WaterMap.mound_cells.size() == mounds_before
+	_q("M8", "cancelling restores the plain mound: E on the empty blueprint ('%s') %s, nothing left on the ground; with materials in it they come back as for any blueprint - by hand one at a time before the first blow (%s; the log can be taken again %s) and then cancel %s - or dismantled with the hammer (%d presses): %d planks in piles and %d log lying beside it, %d broken items, mound restored %s" % [cancel_said, restored_empty, ", ".join(taken), log_ok, restored_taken, presses, planks_back, logs_back, bad_items, restored_dis], restored_empty and taken == PackedStringArray(["plank in hand", "plank in hand", "log on the rope"]) and log_ok and restored_taken and restored_dis and planks_back == 2 and logs_back == 1 and bad_items == 0)
+	_c53_clear()
+	_c54_clear_logs(at, 220.0)
+	await _c51_frames(3)
+	# --- built for real: a colonist brings the materials and digs
+	site = await _c54_order(player, mound)
+	var store: Array = _c41_storage(world, at + Vector2(-120.0, 120.0))
+	store[0].add_planks(6)
+	store[0].logs_stored = 3
+	var box: Node2D = world.toolbox
+	if box.count_of(&"pickaxe") == 0:
+		box.add_item(&"pickaxe", 0, -1)
+	friend.process_mode = Node.PROCESS_MODE_INHERIT
+	set_time(day + 1, 0.08)
+	_c41_set_role(friend, &"", at + Vector2(70.0, 70.0))
+	player.position = at + Vector2(-100.0, 90.0)
+	var seen: Dictionary = {"hovers": [], "stacks": 0, "early": 0, "inside": 0, "bar": false, "bar_early": false, "last": ""}
+	Engine.time_scale = 4.0
+	var halfway: bool = await _c32_wait(func() -> bool:
+		if not is_instance_valid(site):
+			return true
+		var line: String = " / ".join(BlueprintText.lines(site))
+		if line != seen["last"]:
+			seen["last"] = line
+			seen["hovers"].append(line)
+		seen["stacks"] = maxi(int(seen["stacks"]), _c54_stacks(at, 48.0))
+		seen["early"] = int(seen["early"]) + (0 if tree.get_nodes_in_group("mine_entrances").is_empty() else 1)
+		seen["inside"] = int(seen["inside"]) + (1 if friend.order_ai.in_mine() else 0)
+		if site.dig_count == 0 and site.mine_bar.shown():
+			seen["bar_early"] = true
+		if site.dig_count > 0 and site.mine_bar.shown() and site.mine_bar.active():
+			seen["bar"] = true
+		return site.dig_count >= site.DIG_HITS / 2, 150.0)
+	Engine.time_scale = 1.0
+	friend.process_mode = Node.PROCESS_MODE_DISABLED
+	if not halfway or not is_instance_valid(site):
+		_q("M5", "the colonist did not get half way through the digging", false)
+		return
+	await _c51_frames(3)
+	var digging_hover: String = await _c54_hover(site)
+	var bar_now: bool = site.mine_bar.shown() and site.mine_bar.is_visible_in_tree()
+	var share: float = site.mine_bar.share()
+	site.mine_bar.visible = false
+	var digging: Dictionary = await _c54_alpha(site, site)
+	site.mine_bar.visible = true
+	await _c54_picture("3digging", centre)
+	_q("M5", "the progress bar shows while digging: none before the first blow %s, bright while he struck %s, there now at %.2f (%d of %d blows) %s" % [not seen["bar_early"], seen["bar"], share, site.dig_count, site.DIG_HITS, bar_now], not seen["bar_early"] and seen["bar"] and bar_now and absf(share - float(site.dig_count) / float(site.DIG_HITS)) < 0.001)
+	# --- nobody gets in before it is finished
+	player.hands.clear()
+	player.position = site.global_position + Vector2(0.0, 14.0)
+	await _c51_frames(5)
+	var blocked: bool = player.test_move(player.global_transform, Vector2(0.0, -26.0))
+	var offered: Array = player.interaction._all_candidates().filter(func(c) -> bool: return c["node"] == site or (c["kind"] == "enter" and c["point"].distance_to(site.global_position) < 64.0)).map(func(c) -> String: return c["kind"])
+	player.position = site.global_position + Vector2(0.0, -8.0)
+	await _c51_run(1.0)
+	var walked_in: bool = player.inside_building != null or player.transitioning
+	var solid: bool = load("res://scripts/footprints.gd").rect_blocked(tree, Rect2(site.global_position + Vector2(-8.0, -20.0), Vector2(16.0, 12.0)))
+	player.position = at + Vector2(-100.0, 90.0)
+	_q("M6", "nobody can enter before completion: seen on %d frames of the building an entrance %d and the colonist underground %d; half dug, walking up to it is stopped by its body %s, standing where the doorway will be does nothing %s, E offers %s, it counts as solid ground %s, no underground map %s" % [seen["hovers"].size(), seen["early"], seen["inside"], blocked, not walked_in, str(offered), solid, tree.get_nodes_in_group("mine_interiors").is_empty()], seen["early"] == 0 and seen["inside"] == 0 and blocked and not walked_in and offered.has("mine_site_note") and not offered.has("enter") and solid and tree.get_nodes_in_group("mine_interiors").is_empty())
+	# --- the rest of the digging
+	friend.process_mode = Node.PROCESS_MODE_INHERIT
+	Engine.time_scale = 4.0
+	var done: bool = await _c32_wait(func() -> bool: return not tree.get_nodes_in_group("mine_entrances").is_empty(), 150.0)
+	Engine.time_scale = 1.0
+	await _c51_frames(10)
+	var entrance: Node2D = tree.get_first_node_in_group("mine_entrances")
+	friend.order_ai.release_all(true)
+	friend.orders.clear_work()
+	colony.anyone.orders.tasks.clear()
+	_c7_ready(friend, at + Vector2(150.0, 130.0))
+	friend.process_mode = Node.PROCESS_MODE_DISABLED
+	var gone: bool = done and _c54_mound(cell) == null and tree.get_nodes_in_group("mine_sites").is_empty() and not is_instance_valid(site) and not WaterMap.mound_cells.has(cell)
+	var left_over: int = _c54_logs_drawn(at, 64.0) + _c54_stacks(at, 48.0)
+	var finished: Dictionary = {"alpha": -1.0}
+	var went_in: bool = false
+	var lit: bool = false
+	var dug: bool = false
+	var final_name: String = ""
+	var diff: float = 0.0
+	if entrance != null:
+		player.position = at + Vector2(0.0, 70.0)
+		await _c51_frames(10)
+		finished = await _c54_alpha(entrance._sprite, entrance)
+		await _c54_picture("4finished", centre)
+		final_name = HoverNames.name_of(entrance, tree)
+		var sum: float = 0.0
+		for p in finished["pixels"]:
+			var c1: Color = finished["shot"].get_pixelv(p[0])
+			var c0: Color = ordered["shot"].get_pixelv(p[0])
+			sum += (absf(c1.r - c0.r) + absf(c1.g - c0.g) + absf(c1.b - c0.b)) / 3.0 * 255.0
+		diff = sum / maxf(1.0, finished["pixels"].size())
+		player.hands.clear()
+		player.state = player.State.FREE
+		player.position = entrance.global_position + Vector2(0.0, -8.0)
+		went_in = await _c7_wait(func() -> bool: return player.inside_building == entrance and not player.transitioning, 8.0)
+		var room: Node2D = entrance.get_interior()
+		lit = went_in and room._overlay.is_visible_in_tree() and room._mat != null and room.player_inside
+		var target := Vector2i(-1, -1)
+		var best: float = INF
+		for y in room.rows:
+			for x in room.cols:
+				var c := Vector2i(x, y)
+				if room.kind_at(c) == MineGen.ROCK and [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)].any(func(o) -> bool: return room.walkable(c + o)):
+					var d: float = room.cell_centre(c).distance_to(player.position)
+					if d < best:
+						best = d
+						target = c
+		player.debug_hold(&"pickaxe")
+		for o in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]:
+			if room.walkable(target + o):
+				player.position = room.cell_centre(target + o)
+				break
+		await _c51_frames(3)
+		Engine.time_scale = 4.0
+		dug = await _c32_wait(func() -> bool:
+			if room.kind_at(target) != MineGen.FLOOR:
+				room.press_dig(player, target)
+			return room.kind_at(target) == MineGen.FLOOR, 30.0)
+		Engine.time_scale = 1.0
+		player.request_leave()
+		await _c7_wait(func() -> bool: return player.inside_building == null and not player.transitioning, 8.0)
+		player.hands.clear()
+	_q("M3", "the ordered blueprint is see-through: self_modulate %s, the very value of a House blueprint (%s), outline shader '%s'; rendered opacity of the entrance %.2f as ordered (it was 1.00 before the fix), %.2f half dug, %.2f finished; mean difference blueprint to finished %.0f of 255 per channel" % ["(%.0f, %.0f, %.0f, %.2f)" % [ordered_mod.r, ordered_mod.g, ordered_mod.b, ordered_mod.a], "%.2f" % house_mod.a, shader_path, ordered["alpha"], digging["alpha"], finished["alpha"], diff], ordered_mod.is_equal_approx(house_mod) and absf(float(ordered["alpha"]) - house_mod.a) < 0.04 and absf(float(digging["alpha"]) - house_mod.a) < 0.04 and float(finished["alpha"]) > 0.97 and diff > 15.0 and shader_path == "target_outline.gdshader")
+	var lines_ok: bool = seen["hovers"].has("Mine entrance (blueprint) / Needs: Planks 0/4, Logs 0/2") or hover_ordered == "Mine entrance (blueprint) / Needs: Planks 0/4, Logs 0/2"
+	var grew: PackedStringArray = []
+	for line in seen["hovers"]:
+		if not String(line).contains("Ready to dig"):
+			grew.append(String(line).trim_prefix("Mine entrance (blueprint) / "))
+	_q("M4", "no material stacks beside the blueprint: with 2 planks and 1 log in it nothing of them is drawn (the same picture as empty %s, no extra nodes %s); while the colonist brought them the most loose planks or logs within 48 px was %d, and %d lay there when the entrance stood; the materials line read '%s' with 2 and 1, and went: %s" % [same_shot, drawn_nothing, seen["stacks"], left_over, hover_partial, " -> ".join(grew)], same_shot and drawn_nothing and seen["stacks"] == 0 and left_over == 0 and hover_partial == "Mine entrance (blueprint) / Needs: Planks 2/4, Logs 1/2" and lines_ok)
+	_q("M7", "at completion the real building replaces both at full opacity: blueprint and mound gone %s, opacity %.2f, I walk in through its door %s, the dark and its light are on %s, and I dig a cell %s" % [gone, finished["alpha"], went_in, lit, dug], gone and float(finished["alpha"]) > 0.97 and went_in and lit and dug)
+	_q("M9", "hover text by state: mound '%s'; ordered '%s' (the mound says nothing of its own then %s); 2 planks and 1 log '%s'; half dug '%s'; finished '%s'" % [plain_name, hover_ordered, name_planned == "", hover_partial, digging_hover, final_name], plain_name == "Rocky mound. A mine could be dug here." and hover_ordered == "Mine entrance (blueprint) / Needs: Planks 0/4, Logs 0/2" and name_planned == "" and hover_partial == "Mine entrance (blueprint) / Needs: Planks 2/4, Logs 1/2" and digging_hover.begins_with("Mine entrance (blueprint) / Ready to dig (") and final_name == "Mine entrance")
+	friend.process_mode = Node.PROCESS_MODE_INHERIT

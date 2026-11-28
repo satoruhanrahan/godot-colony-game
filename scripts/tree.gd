@@ -121,6 +121,14 @@ func claim_log(who) -> Node2D:
 	log_claimed_by = who
 	return log_node()
 
+# This tree is nothing but a log lying on the ground (Logistics.spawn_loose_log: what a blueprint gives back): already felled and trimmed, no crown, one log ready.
+func make_loose_log() -> void:
+	state = State.DELIMBED
+	fell_hits_remaining = 0
+	delimb_hits_remaining = 0
+	logs_ready = 1
+	canopy.visible = false
+
 # A claimed log put down where it lies: ready for anyone to take again.
 func return_log(trunk: Node2D) -> void:
 	dropped_log = trunk

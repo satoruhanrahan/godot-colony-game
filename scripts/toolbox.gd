@@ -72,6 +72,9 @@ var last_carry_end: String = ""
 
 var _root: Control
 var _panel: PanelContainer
+# Everything under the title (it scrolls when the window is too small for it).
+var _scroll: ScrollContainer
+var _body: VBoxContainer
 var _close_button: Button
 var _put_button: Button
 var _move_button: Button
@@ -305,6 +308,11 @@ func helper() -> Node:
 	for c in get_tree().get_nodes_in_group("colonists"):
 		if c.dead:
 			continue
+		# (a Frightened one is passed over while somebody calm is there to help)
+		if best != null and c.scared_refusal() != "" and best.scared_refusal() == "":
+			continue
+		if best != null and c.scared_refusal() == "" and best.scared_refusal() != "":
+			best_d = INF
 		var d: float = c.global_position.distance_to(player.global_position if player != null else global_position)
 		if d < best_d:
 			best_d = d
@@ -317,6 +325,8 @@ func friend_reason(friend: Node) -> String:
 		return "You need a friend to help."
 	if friend.dead:
 		return "You need a friend to help."
+	if friend.scared_refusal() != "":
+		return friend.scared_refusal()
 	var S = friend.State
 	if friend.is_asleep() or friend.state in [S.INSIDE, S.ENTERING, S.MOVING_IN, S.RETURNING, S.TO_BED, S.TO_BUSH, S.EATING, S.TO_CRATE, S.EATING_CRATE, S.SLEEPING_OUTSIDE, S.ON_BED]:
 		return FRIEND_TIRED
@@ -346,6 +356,7 @@ func start_carry() -> String:
 	if why != "":
 		return why
 	var player: Node = get_tree().get_first_node_in_group("player")
+	# (the box is a heavy load: a tool in his hands is set down beside him)
 	var blocked: String = player.prepare_pickup(false)
 	if blocked != "":
 		return blocked
@@ -613,11 +624,17 @@ func _build_panel() -> void:
 	Ui.decorate_button(_close_button)
 	_close_button.pressed.connect(close)
 	top.add_child(_close_button)
+	_scroll = ScrollContainer.new()
+	column.add_child(_scroll)
+	_body = VBoxContainer.new()
+	_body.add_theme_constant_override("separation", Ui.px(8))
+	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.add_child(_body)
 	var grid := GridContainer.new()
 	grid.columns = 4
 	grid.add_theme_constant_override("h_separation", Ui.px(6))
 	grid.add_theme_constant_override("v_separation", Ui.px(6))
-	column.add_child(grid)
+	_body.add_child(grid)
 	_slot_nodes.clear()
 	for i in toolbox_capacity:
 		var slot := PanelContainer.new()
@@ -686,7 +703,7 @@ func _build_panel() -> void:
 	_put_button.custom_minimum_size = Vector2(0, Ui.px(40))
 	Ui.decorate_button(_put_button)
 	_put_button.pressed.connect(_on_put_away)
-	column.add_child(_put_button)
+	_body.add_child(_put_button)
 	# "Move Toolbox": carry it to another spot with the friend (greyed, with the reason under it, when that cannot be done)
 	if two_person_carry:
 		_move_button = Button.new()
@@ -696,18 +713,18 @@ func _build_panel() -> void:
 		_move_button.custom_minimum_size = Vector2(0, Ui.px(40))
 		Ui.decorate_button(_move_button)
 		_move_button.pressed.connect(_on_move_pressed)
-		column.add_child(_move_button)
+		_body.add_child(_move_button)
 		_move_reason = Label.new()
 		_move_reason.theme_type_variation = &"DimLabel"
 		_move_reason.add_theme_font_size_override("font_size", Ui.font_size("small"))
 		_move_reason.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		column.add_child(_move_reason)
+		_body.add_child(_move_reason)
 	var hint := Label.new()
 	hint.theme_type_variation = &"DimLabel"
 	hint.add_theme_font_size_override("font_size", Ui.font_size("small"))
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.text = "Click a slot or press its number to take it. E or Esc closes."
-	column.add_child(hint)
+	_body.add_child(hint)
 	_refresh()
 	_update_put_button()
 	_update_move_button()
@@ -723,6 +740,7 @@ func _on_slot_input(event: InputEvent, index: int) -> void:
 func _place_panel() -> void:
 	if not is_instance_valid(_panel):
 		return
+	Ui.fit_scroll(_panel, _scroll, _body)
 	_panel.reset_size()
 	var size: Vector2 = _panel.get_combined_minimum_size()
 	_panel.size = size

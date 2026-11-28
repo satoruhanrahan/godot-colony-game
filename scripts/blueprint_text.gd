@@ -7,8 +7,10 @@ extends RefCounted
 #           says "done"), then "Ready to build (3/6 hits)" once everything is delivered (hits done / hits needed).
 # (There are no filled / unfilled blocks any more.) A wooden bed with bedding reads "Bedding 2/3" in the same place.
 
+const MineSite = preload("res://scripts/mine_site.gd")
+
 const NAMES: Dictionary = {
-	"plank": "Planks", "planks": "Planks", "branch": "Branches", "flat_stone": "Stones", "saw_blade": "Saw blade", "blade": "Saw blade",
+	"plank": "Planks", "planks": "Planks", "log": "Logs", "branch": "Branches", "flat_stone": "Stones", "saw_blade": "Saw blade", "blade": "Saw blade",
 	"dig": "Digging",
 }
 
@@ -42,6 +44,9 @@ static func lines(node: Node) -> Array:
 			var need: int = int(node.materials_cost[kind])
 			parts2.append(_part(material_name(String(kind)), have, need))
 			missing2 = missing2 or have < need
+		# (the mine entrance is dug, not hammered, and says it is a blueprint)
+		if node.is_mine_site():
+			return [MineSite.BLUEPRINT_NAME, "Needs: " + ", ".join(parts2) if missing2 else "Ready to dig (%d/%d)" % [node.dig_count, node.DIG_HITS]]
 		return [node.display_name(), _status(parts2, missing2, node.build_progress, node.BUILD_HITS)]
 	if node.is_in_group("beds") and node.has_method("is_wooden") and node.is_wooden():
 		return ["Wooden Bed", "Bedding %d/%d" % [node.bedding_count(), node.bedding_max]]

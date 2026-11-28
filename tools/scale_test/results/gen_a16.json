@@ -1,0 +1,50 @@
+{
+ "name": "gen_a16",
+ "task": "gen",
+ "area": 16,
+ "n": 0,
+ "mode": "headless",
+ "seconds": 17.3,
+ "ok": true,
+ "script_errors": 0,
+ "first_errors": [],
+ "timed_out": false,
+ "launcher": [
+  "   at: cleanup (core/object/object.cpp:2536)",
+  "   at: clear (core/io/resource.cpp:822)",
+  "exit 0 after 17 s; output in C:\\Users\\Sator\\AppData\\Local\\Temp\\colony_scale\\out\\gen_a16",
+  "processes: 1 started here, 0 of them still running",
+  "  your editor (left alone): 22768"
+ ],
+ "data": {
+  "area": 16,
+  "counts": {
+   "berry_bushes": 449,
+   "boulders": 156,
+   "build_blockers": 161,
+   "cells": 23104,
+   "clay_deposits": 22,
+   "grass_patches": 539,
+   "ground_items": 903,
+   "land_cells": 17028,
+   "land_square": 134,
+   "map": "152x152",
+   "nodes": 5860,
+   "objects": 9436,
+   "rocky_mounds": 1,
+   "trees": 485
+  },
+  "display": "headless",
+  "enter_tree_ms": 1461.523,
+  "first_frames_ms": 4112.57,
+  "instantiate_ms": 5.582,
+  "island_gen_ms": 332.982,
+  "mem_after_island_mb": 62.1,
+  "mem_before_mb": 62.1,
+  "mem_peak_mb": 406.9,
+  "mem_world_added_mb": 80.6,
+  "mem_world_mb": 142.8,
+  "n": 0,
+  "task": "gen"
+ }
+}

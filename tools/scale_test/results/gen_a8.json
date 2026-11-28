@@ -1,0 +1,49 @@
+{
+ "name": "gen_a8",
+ "task": "gen",
+ "area": 8,
+ "n": 0,
+ "mode": "headless",
+ "seconds": 12.5,
+ "ok": true,
+ "script_errors": 0,
+ "first_errors": [],
+ "timed_out": false,
+ "launcher": [
+  "   at: cleanup (core/object/object.cpp:2536)",
+  "exit 0 after 12 s; output in C:\\Users\\Sator\\AppData\\Local\\Temp\\colony_scale\\out\\gen_a8",
+  "processes: 1 started here, 0 of them still running",
+  "  your editor (left alone): 22768"
+ ],
+ "data": {
+  "area": 8,
+  "counts": {
+   "berry_bushes": 198,
+   "boulders": 66,
+   "build_blockers": 71,
+   "cells": 11449,
+   "clay_deposits": 22,
+   "grass_patches": 238,
+   "ground_items": 401,
+   "land_cells": 7330,
+   "land_square": 89,
+   "map": "107x107",
+   "nodes": 2977,
+   "objects": 6304,
+   "rocky_mounds": 1,
+   "trees": 214
+  },
+  "display": "headless",
+  "enter_tree_ms": 964.078,
+  "first_frames_ms": 1041.87,
+  "instantiate_ms": 2.936,
+  "island_gen_ms": 156.785,
+  "mem_after_island_mb": 62.1,
+  "mem_before_mb": 62.1,
+  "mem_peak_mb": 406.9,
+  "mem_world_added_mb": 64.1,
+  "mem_world_mb": 126.2,
+  "n": 0,
+  "task": "gen"
+ }
+}

@@ -1,0 +1,26 @@
+[gd_resource type="Resource" script_class="BuildingType" format=3]
+
+[ext_resource type="Script" path="res://scripts/building_type.gd" id="1"]
+[ext_resource type="Texture2D" path="res://assets/pier_blueprint.png" id="2"]
+
+[resource]
+script = ExtResource("1")
+type_name = "Pier"
+category = "Harbour"
+description = "A pier from the shore straight out into the sea, 4 to 8 cells long ([ and ] change it). With a pier ships dock and bring more people. Only one."
+unlock_requirement = "pit_saw_built"
+texture = ExtResource("2")
+sprite_offset = Vector2(0, 0)
+cost_label = "2 planks + 1 log a cell"
+plank_cost = 0
+build_time = 20.0
+BUILD_HITS = 16
+capacity = 0
+footprint = Vector2i(1, 4)
+pier = true
+pier_min = 4
+pier_max = 8
+planks_per_cell = 2
+logs_per_cell = 1
+time_per_cell = 5.0
+hits_per_cell = 4

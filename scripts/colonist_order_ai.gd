@@ -288,7 +288,7 @@ func _sleepy_step(delta: float) -> void:
 # The same tidying for going aboard the ship (see THE SHIP below): jobs let go, a tool goes into a toolbox, a carried thing to its place. `tools_may_drop`: what is
 # still in his hands when time runs out is put down beside his house (the sleep); aboard the ship a tool is never put on the ground (he stays instead) and only a
 # carried item with nowhere to go is set down where he stands, as a normal item.
-func _tidy_step(delta: float, tools_may_drop: bool, label: String) -> void:
+func _tidy_step(delta: float, tools_may_drop: bool, label: String, timed: bool = true) -> void:
 	status = label
 	# 1. the job in hand: the swing finishes, a delivery goes on; then the job lets go (its claims go, its target is free for others)
 	if assist_cook != null:
@@ -310,14 +310,16 @@ func _tidy_step(delta: float, tools_may_drop: bool, label: String) -> void:
 	# 2. what is still in his hands (and a tool he had set out to fetch is let go: nothing may keep him from his bed)
 	if work_job == null and tools.reserving() and tools.held == &"":
 		tools.release_reservation()
-	if work_job == null and _sleepy_time < SLEEPY_MAX_SECONDS:
+	var out_of_time: bool = timed and _sleepy_time >= SLEEPY_MAX_SECONDS
+	if work_job == null and not out_of_time:
 		if tools.holding():
-			tools.force_return = true
-			tools.recall_after_strikes = -1
-			var rj = WorkJobsScript.ReturnToolJob.new()
-			rj.setup(c, {}, &"")
-			rj.claim(c)
-			work_job = rj
+			if not tools.return_gave_up:
+				tools.force_return = true
+				tools.recall_after_strikes = -1
+				var rj = WorkJobsScript.ReturnToolJob.new()
+				rj.setup(c, {}, &"")
+				rj.claim(c)
+				work_job = rj
 		elif dragger.is_dragging():
 			dragger.drop()
 		elif not carrying.is_empty():
@@ -332,7 +334,7 @@ func _tidy_step(delta: float, tools_may_drop: bool, label: String) -> void:
 			work_job = null
 			waypoints_reset()
 	# 3. out of time, or nowhere for it to go: beside his house, off the door
-	if (tools.holding() or not carrying.is_empty()) and (_sleepy_time >= SLEEPY_MAX_SECONDS or (work_job == null and _sleepy_time > 1.0)):
+	if (tools.holding() or not carrying.is_empty()) and (out_of_time or (work_job == null and _sleepy_time > 1.0)):
 		if work_job != null:
 			work_job.release()
 			work_job = null
@@ -395,8 +397,10 @@ func _mine_needs_step(delta: float) -> void:
 			work_job = null
 			waypoints_reset()
 		return
-	_tidy_step(delta, false, "Leaving the mine")
-	if work_job == null and not tools.holding() and carrying.is_empty() and not dragger.is_dragging():
+	# (no time limit here: nothing is dropped on the way out, so stopping at one would leave him standing with the tool for good, neither eating nor sleeping)
+	_tidy_step(delta, false, "Leaving the mine", false)
+	# (a tool that cannot be put anywhere, "Hands full", goes out of the mine with him)
+	if work_job == null and (not tools.holding() or tools.return_gave_up) and carrying.is_empty() and not dragger.is_dragging():
 		_return_pocket_torches()
 		if not _leave_room_step(delta):
 			mine_needs = false
@@ -481,6 +485,10 @@ func tick(delta: float) -> void:
 			return
 		mine_needs = false
 		_mine_need_on = false
+	# FRIGHTENED: no jobs, no roles, no tools, nothing carried - he stays with the player (colonist_fear.gd).
+	if c.fear.active:
+		_fear_step(delta, player)
+		return
 	# A job never starts while he holds a tool that is not its own (a hammer when the job is sawing, an axe when it is hauling): the tool goes back first, then
 	# the job is picked again.
 	if work_job != null and not work_job.is_return and not work_job.start_checked:
@@ -553,6 +561,8 @@ func tick(delta: float) -> void:
 
 # Tasks and roles run with Free time and Stay; Follow me and Assist me pause them.
 func work_allowed() -> bool:
+	if c.fear != null and c.fear.active:
+		return false
 	return c.orders.stance == c.Orders.Stance.FREE or c.orders.stance == c.Orders.Stance.STAY
 
 # From the colonist's idle states: is there work for him now (a job is picked and claimed)? Asked at most every 0.6 s.
@@ -696,18 +706,15 @@ func drop_carry(force: bool = true, at: Vector2 = Vector2.INF) -> bool:
 	clear_carry()
 	return true
 
-# His hands must be empty before he picks anything up (a tool, a plank, a log, the blade): the tool goes back into the toolbox (ColonistTools.put_away: the
-# box it came from, else the nearest, else beside it), a carried item is set down on free ground (a plank joins the stack there), a dragged log is left
-# lying. 1 = his hands are free, 0 = he is putting it away, -1 = there is nowhere to put it ("Hands full", said once; the job waits). `who` is the job
-# (it needs walk(), unreachable and new_target()).
-func free_hands(who, delta: float) -> int:
+# His hands must be empty before he picks anything up (anything: a stone, a branch, a plank, a log, a tool, the blade). A tool in his hands is SET DOWN on free ground beside him
+# (ColonistTools.set_down, the one drop path of the pickup rule: his reservation and the toolbox's loan go, anyone may take it, he can find it again); it is never carried to a toolbox for a
+# pickup (a tool goes home when a job is over: ReturnToolJob). A carried item is set down on free ground (a plank joins the stack there), a dragged log is left
+# lying. 1 = his hands are free, -1 = there is nowhere to put it ("Hands full", said once; the job waits).
+func free_hands(_who, _delta: float) -> int:
 	if dragger.is_dragging():
 		dragger.drop()
-	if tools.holding():
-		if tools.return_gave_up:
-			fail("hands_full", "Hands full")
-			return -1
-		return 1 if tools.put_away(who, delta) else 0
+	if tools.holding() and not tools.set_down():
+		return -1
 	if not carrying.is_empty():
 		return 1 if drop_carry(false) else -1
 	return 1
@@ -887,6 +894,186 @@ func _near_door(p: Vector2) -> bool:
 		if bm.door_strip(door).grow(4.0).has_point(p):
 			return true
 	return false
+
+# --- Frightened -----------------------------------------------------------------------------------------------------------
+
+# One frame of the first day ashore. Outdoors he keeps about FOLLOW_STOP_CELLS from the player (the same walking as Follow me), steps out of the way when the player comes up to
+# him, never stops on a door or on another, and stands facing the player when he stops. With the player afloat he waits at the shore. Indoors see _fear_indoors.
+func _fear_step(delta: float, player: Node2D) -> void:
+	if work_job != null or board_job != null or assist_cook != null or not job.is_empty() or dragger.is_dragging() or not carrying.is_empty() or tools.reserving():
+		release_all(true)
+	if tools.holding():
+		tools.return_instantly()
+	working = false
+	# (the cursor is over him: he holds still so he can be picked)
+	if c.idle_frozen:
+		status = "Frightened"
+		_stand()
+		return
+	var building = player.inside_building
+	if building != null and is_instance_valid(building):
+		_fear_indoors(delta, player, building)
+		return
+	if visiting != null or inside_room != null or room_here() != null:
+		leave_room_now()
+	var afloat: bool = not player.visible and c.colony != null
+	var pp: Vector2 = c.colony.last_player_position if afloat else player.global_position
+	status = "Frightened, waiting at the shore" if afloat else "Frightened, staying close to you"
+	_fear_walk_to(delta, player, pp, not afloat)
+
+# Keeps near `pp` (the player, or where he was last): `give_way` when the player himself stands there.
+func _fear_walk_to(delta: float, player: Node2D, pp: Vector2, give_way: bool) -> void:
+	var cell: float = float(c.CELL)
+	var stop: float = ColonistFear.FOLLOW_STOP_CELLS * cell + _slack
+	var d: float = c.position.distance_to(pp)
+	var in_the_way: bool = give_way and d < ColonistFear.GIVE_WAY_PX
+	var on_door: bool = _near_door(c.position)
+	if phase != Phase.MOVE:
+		if d > ColonistFear.FOLLOW_START_CELLS * cell + maxf(0.0, _slack) or in_the_way or on_door:
+			phase = Phase.MOVE
+			_replan = 0.0
+			c.waypoints.clear()
+			c._reset_stuck()
+		else:
+			c.target_point = Vector2.INF
+			_stand()
+			c.flip_h = pp.x < c.position.x
+			return
+	# (near enough, clear of the way and of the door, and not on top of another: else on to the free spot)
+	var arrived: bool = not on_door and d <= stop and (not give_way or d >= ColonistFear.GIVE_WAY_PX + 12.0) and not c._crowded(c.position)
+	if not arrived and (_replan <= 0.0 or c.waypoints.is_empty()):
+		var want: Vector2 = _fear_target(pp, stop, false)
+		if want == c.position:
+			arrived = true
+		else:
+			c.target_point = want
+			c.waypoints = c._path_to(want)
+			c._reset_stuck()
+			_replan = 0.4
+	else:
+		_replan -= delta
+	if arrived:
+		phase = Phase.WAIT
+		_slack = randf_range(-6.0, 6.0)
+		c.target_point = Vector2.INF
+		_stand()
+		c.flip_h = pp.x < c.position.x
+		return
+	var base: float = maxf(1.0, c.speed * c.rest.speed_factor())
+	var pspeed: float = maxf(1.0, player._current_speed())
+	var mult: float = 1.0
+	if d > stop * 1.6:
+		mult = c.colony.follow_catchup_multiplier
+	elif not in_the_way:
+		mult = minf(1.0, pspeed * 1.1 / base)
+	if player.rest.speed_factor() < 1.0 and not in_the_way:
+		mult = minf(mult, maxf(0.3, pspeed / base))
+	c.pose_walk()
+	c._follow_path(delta, mult)
+	if c._is_stuck(delta):
+		var other: Vector2 = _fear_target(pp, stop, true)
+		c.target_point = other
+		c.waypoints = c._path_to(other)
+		c._reset_stuck()
+
+# A place about `stop` from `pp` on his own side, outside every door strip and not on another colonist; with none free he stays where he is (never on the player).
+func _fear_target(pp: Vector2, stop: float, jitter: bool) -> Vector2:
+	var away: Vector2 = (c.position - pp).normalized()
+	if away == Vector2.ZERO:
+		away = Vector2.LEFT
+	var angles: Array = [0.0, 0.4, -0.4, 0.9, -0.9, 1.5, -1.5, 2.2, -2.2, PI]
+	if jitter:
+		angles = [0.7, -0.7, 1.2, -1.2, 0.2, -0.2, 2.0, -2.0]
+	for dist in [stop - 4.0, stop + 10.0, stop + 24.0, stop - 20.0, stop + 40.0]:
+		for angle in angles:
+			var p: Vector2 = (pp + away.rotated(angle) * dist).round()
+			if c._can_stand_at(p) and not _near_door(p) and not c._crowded(p):
+				return p
+	# (no free spot about him: far off he still comes nearer, close by he stays)
+	return pp + away * stop if c.position.distance_to(pp) > stop * 2.0 else c.position
+
+# A little apart from the other Frightened ones at a door (inside it).
+func _fear_door_offset() -> Vector2:
+	var at: int = 0
+	for other in get_tree().get_nodes_in_group("colonists"):
+		if other == c:
+			break
+		if other.fear != null and other.fear.active:
+			at += 1
+	return Vector2(float((at % 3) - 1) * 11.0 if at > 0 else 0.0, -2.0 - float(at / 3) * 9.0)
+
+# Waiting for a door: a few steps to one side of it, never on the step.
+func _fear_wait_beside(delta: float, b: Node2D) -> void:
+	var offset: Vector2 = _fear_door_offset()
+	var side: float = -1.0 if c.position.x < b.door_position().x else 1.0
+	var spot: Vector2 = b.door_position() + Vector2(side * (30.0 + absf(offset.x)), 24.0 - offset.y)
+	if not c._can_stand_at(spot):
+		spot.x = b.door_position().x - side * (30.0 + absf(offset.x))
+	if c.position.distance_to(spot) > 6.0 and go(spot, delta, c.colony.follow_catchup_multiplier) == false:
+		return
+	_stand()
+
+# The player is indoors. A house or the mine: he goes through the door after the player and no further than just inside it. Anywhere else is a place of work: he waits outside.
+func _fear_indoors(delta: float, player: Node2D, b: Node2D) -> void:
+	var mine: bool = b is MineEntrance
+	var house: bool = not mine and not b.is_in_group("storages") and b.get("capacity") != null and int(b.capacity) > 0
+	if not mine and not house:
+		if visiting != null or inside_room != null or room_here() != null:
+			leave_room_now()
+		status = "Frightened, waiting outside"
+		var outside: Vector2 = b.door_position() + Vector2(0.0, 26.0)
+		_fear_walk_to(delta, player, outside, false)
+		return
+	var room: Node2D = b.get_interior()
+	if mine:
+		if visiting != null:
+			_leave_visit()
+		if room_here() != room:
+			if player.transitioning:
+				status = "Frightened, waiting outside the mine"
+				_fear_wait_beside(delta, b)
+				return
+			status = "Frightened, following you in"
+			go(room.door_world(), delta, c.colony.follow_catchup_multiplier)
+			return
+		status = "Frightened, by the door"
+		var spot: Vector2 = room.snap_floor(room.door_world() + _fear_door_offset())
+		if c.position.distance_to(spot) > 10.0:
+			_go_local(spot, delta, 1.0)
+		else:
+			_stand()
+			c.flip_h = player.global_position.x < c.position.x
+		return
+	if visiting != null and visiting != b:
+		_leave_visit()
+	if visiting == null and room_here() != null:
+		if room_here().building == b:
+			visiting = b
+			inside_room = b.get_interior()
+		else:
+			leave_room_now()
+	if visiting == null:
+		var door: Vector2 = b.door_position()
+		status = "Frightened, following you in"
+		if c.position.distance_to(door) > 6.0:
+			c.set_body_visible(&"*", true)
+			go(door, delta, c.colony.follow_catchup_multiplier)
+			return
+		if room.shown.size() >= c.colony.visitor_limit or player.transitioning:
+			status = "Frightened, waiting by the door"
+			_fear_wait_beside(delta, b)
+			return
+		visiting = b
+		inside_room = room
+		c.waypoints.clear()
+	status = "Frightened, by the door"
+	if not player.transitioning and not c.in_room and is_instance_valid(visiting):
+		room.show_colonist(c)
+		# (just inside the door, and no further)
+		c.position = room.clamp_walk(room.door_world() + _fear_door_offset())
+	if c.in_room:
+		_stand()
+		c.flip_h = player.global_position.x < c.position.x
 
 # --- Follow ---------------------------------------------------------------------------------------------------------------
 

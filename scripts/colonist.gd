@@ -35,6 +35,7 @@ const OrdersPanel = preload("res://scripts/orders_panel.gd")
 #   world, or seen in the room if the player is in it), eating from the crates there (see "Crates" below).
 # ORDERED: he has a stance other than Free time (follow / assist / stay): ColonistOrderAI moves him (see colonist_orders.gd for the
 #   precedence: carry, needs, tasks, stance). Needs and the carry interrupt it and he comes back to it through _stand_still().
+# FRIGHTENED (colonist_fear.gd, `fear`): the first day ashore. He is ORDERED whenever no need or arrival has him, and the order AI follows the player about instead of working.
 # HELPING_CARRY: walking to the toolbox, then carrying it with the player (see carry_together.gd, which moves him).
 # TO_BED: walking to a free bed he has reserved.   ON_BED: lying on it (idle frame, a "z"; drawn above the
 #   bed, which is a flat decal on the ground).
@@ -108,6 +109,10 @@ var _hungry_clock_seconds: float = 0.0
 var orders = Orders.new()
 var order_ai: Node = null
 var orders_panel: Node = null
+# FRIGHTENED on the first day ashore (colonist_fear.gd).
+var fear: ColonistFear = null
+# Walking down the gangplank / up the beach: a Frightened one finishes that before following the player.
+var arriving: bool = false
 var _carry_replan: float = 0.0
 # Free-colonist behaviour: the Colony (its follow settings), the point he is heading for,
 # and the stuck check (no progress towards the next waypoint for a couple of seconds).
@@ -136,6 +141,8 @@ var _interior_walk: bool = false
 var _nap_seconds: float = 0.0
 var _time: float = 0.0
 var _nap_block_until: float = 0.0
+# Energy at or below this is gone altogether (the bar is empty).
+const NO_ENERGY: float = 0.5
 var _night_rested: bool = false
 # His hunger, and the berry bush he has reserved (walking to it or eating at it) and the ones he gave up on.
 var hunger: Node
@@ -212,6 +219,9 @@ func _ready() -> void:
 	orders_panel.name = "OrdersPanel"
 	add_child(orders_panel)
 	orders_panel.setup(self)
+	fear = ColonistFear.new()
+	fear.setup(self)
+	add_child(fear)
 	eat.setup(self, rest, hunger, eat_seconds)
 	eat.phase_changed.connect(_on_eat_phase)
 	eat.ended.connect(_on_eat_ended)
@@ -268,11 +278,14 @@ func _process(delta: float) -> void:
 	_tick_leaving(delta)
 	# (A colonist with roles or tasks is "ordered" too while there is work for him: try_take_work asks the job board; one holding a tool that
 	# has to go back is ordered until it is back.)
-	if (state == State.IDLE or state == State.WALKING or state == State.FOLLOWING) and (orders.stance != Orders.Stance.FREE or order_ai.sleepy or order_ai.boarding or order_ai.tools.wants_return() or order_ai.try_take_work()):
+	if arriving and state != State.WALKING:
+		arriving = false
+	var walking_ashore: bool = arriving and fear.active
+	if (state == State.IDLE or state == State.WALKING or state == State.FOLLOWING) and not walking_ashore and (orders.stance != Orders.Stance.FREE or order_ai.sleepy or order_ai.boarding or order_ai.tools.wants_return() or fear.active or order_ai.try_take_work()):
 		order_ai.begin()
 		state = State.ORDERED
 	# A free colonist who is too far from the MainCharacter stops and goes after him.
-	if (state == State.IDLE or state == State.WALKING) and not idle_frozen and _follows_player() and _distance_to_player() > _leash():
+	if (state == State.IDLE or state == State.WALKING) and not walking_ashore and not idle_frozen and _follows_player() and _distance_to_player() > _leash():
 		_start_following()
 	_idle_notice_tick(delta)
 	match state:
@@ -431,6 +444,7 @@ func _tick_leaving(delta: float) -> void:
 func walk_off_ship(point: Vector2) -> void:
 	waypoints = _path_to(point)
 	state = State.WALKING
+	arriving = true
 	play("walk")
 
 # He leaves the world for good (the ship took him): the colony has already taken him off its books and freed his bed; he walks off the screen (a short fade) and goes.
@@ -553,7 +567,12 @@ func _wants_sleep() -> bool:
 	return clock.is_bedtime() if home != null else clock.is_night()
 
 func _is_exhausted(clock: Node) -> bool:
-	return rest.value < clock.exhausted_threshold and _time >= _nap_block_until
+	if rest.value >= clock.exhausted_threshold:
+		return false
+	if _time >= _nap_block_until:
+		return true
+	# (after a capped nap he does not nap again for a while - unless his energy is gone altogether: then he sleeps all the same. Starving, food still comes first.)
+	return rest.value <= NO_ENERGY and not _starving(clock)
 
 func is_asleep() -> bool:
 	return state == State.INSIDE or state == State.SLEEPING_OUTSIDE or state == State.ENTERING or state == State.ON_BED
@@ -929,6 +948,9 @@ func _wake_up() -> void:
 # Claims go through the Colony; this just sends him to the door.
 func move_in(building) -> void:
 	home = building
+	# (Frightened: the bed is theirs from now, but they stay with the player; they go there when they need to sleep)
+	if fear != null and fear.active:
+		return
 	_show()
 	_clear_asleep_look()
 	if state == State.SLEEPING_OUTSIDE or state == State.ON_BED or state == State.TO_BED:
@@ -937,6 +959,9 @@ func move_in(building) -> void:
 		rest.stop_sleep()
 		sleep_reason = SleepReason.NONE
 	state = State.MOVING_IN
+	# (he may be standing still for the player: that ends now, not at his next frame, which a stopped game would put off)
+	idle_frozen = false
+	_idle_notice_t = 0.0
 	waypoints = _path_to(building.door_position())
 	play("walk")
 
@@ -964,7 +989,7 @@ func is_claimed() -> bool:
 # schedule on a colonist inside or asleep is never asked; without it, colonists inside a house count
 # as free (the old behaviour).
 func is_available_for_work() -> bool:
-	if work_claim != null:
+	if work_claim != null or (fear != null and fear.active):
 		return false
 	if state == State.SLEEPING_OUTSIDE or state == State.ON_BED or state == State.TO_BED or state == State.TO_BUSH or state == State.EATING or state == State.TO_CRATE or state == State.EATING_CRATE or state == State.HELPING_CARRY:
 		return false
@@ -979,8 +1004,24 @@ func orders_changed() -> void:
 	if work_claim != null and is_instance_valid(work_claim) and work_claim.has_method("helper_left"):
 		work_claim.helper_left(self)
 
+# Why an order, a role, a task or a stance is refused for fear ("" = it is not): "Jack is too scared to work today".
+func scared_refusal() -> String:
+	return ColonistFear.REFUSAL % display_name if fear != null and fear.active else ""
+
+# True when he is too scared for it (and says so).
+func refuse_if_scared() -> bool:
+	var why: String = scared_refusal()
+	if why == "":
+		return false
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if hud != null:
+		hud.say(why)
+	return true
+
 # Gives him a stance. (His claims go; STAY keeps him where he is now.)
 func set_stance(stance: int) -> void:
+	if refuse_if_scared():
+		return
 	orders_changed()
 	# (Follow and Assist pause the work: what he carries is set down; Free and Stay keep tasks and roles going.)
 	order_ai.release_all(stance == Orders.Stance.FOLLOW or stance == Orders.Stance.ASSIST)
@@ -1014,6 +1055,9 @@ func status_text() -> String:
 			return "Carrying the toolbox"
 		State.ORDERED:
 			return order_ai.status if order_ai.status != "" else "Waiting"
+		State.IDLE, State.WALKING, State.FOLLOWING:
+			if fear != null and fear.active:
+				return "Frightened"
 		State.EATING, State.TO_BUSH, State.TO_CRATE, State.EATING_CRATE:
 			return "Eating" if state == State.EATING or state == State.EATING_CRATE else "Looking for food"
 		State.SLEEPING_OUTSIDE:
@@ -1033,6 +1077,11 @@ func status_text() -> String:
 # The line the hover overlay adds: "Order: Free time. Lumberjack. Chopping a tree (3 marked left)." plus what went wrong or was finished
 # lately, why work is paused, and why he cannot be talked to.
 func hover_note() -> String:
+	if fear != null and fear.active:
+		var scared: String = "Frightened (%s).\n%s." % [fear.left_text(), status_text()]
+		if background != &"none" and not is_friend:
+			scared = "%s, %s.\n%s" % [display_name, SettlerData.background(background)["label"].trim_prefix("a "), scared]
+		return scared
 	var text: String = "Order: %s." % orders.name_now()
 	var role_names: Array[String] = []
 	for r in orders.roles:
@@ -1065,6 +1114,8 @@ func recall_tool() -> void:
 
 # "Tasks paused while following." when he has work he is not doing because of his stance.
 func paused_text() -> String:
+	if fear != null and fear.active:
+		return ""
 	if orders.has_work() and not order_ai.work_allowed():
 		if not orders.tasks.is_empty():
 			return "Tasks paused while following."
@@ -1115,8 +1166,9 @@ func pose_idle() -> void:
 
 func begin_carry_help(job) -> void:
 	order_ai.release_all(true)
-	# (both hands are on the toolbox: a tool he held goes back first)
-	order_ai.tools.return_instantly()
+	# (both hands are on the toolbox, a heavy load: a tool he held goes down beside him)
+	if not order_ai.tools.set_down():
+		order_ai.tools.return_instantly()
 	eat.abort()
 	carry_job = job
 	state = State.HELPING_CARRY
@@ -1345,6 +1397,9 @@ func idle_blockers(all: bool = false, hover: bool = false) -> PackedStringArray:
 		out.append("not visible (inside)")
 	if orders.stance != Orders.Stance.FREE:
 		out.append("stance %s (only Free time is stopped)" % str(Orders.NAMES.get(orders.stance, orders.stance)))
+	# (a Frightened one is at the player's side all day and faces him when he stops: only the cursor holds him still)
+	if fear != null and fear.active and not hover:
+		out.append("frightened (follows the player)")
 	if not (out.is_empty() or all):
 		return out
 	# his state: wandering / resting are fine; "ordered" is fine only while he is waiting for work (nothing in progress)

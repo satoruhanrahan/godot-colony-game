@@ -8,6 +8,9 @@ extends Node
 # card raises it with a brass glow; a click (or its number key, or the wheel) chooses it and the ghost follows the mouse
 # exactly as before. All the building logic stays in BuildMode.
 #
+# It always fits the window: the tabs WRAP onto further rows (every tab is visible, so the selected one is too), the panel is as wide as UiConfig.menu_width or as the window
+# allows and grows leftward, the card list is as tall as what is left (it scrolls), and in a very low window the hint line and then the title banner make room (_fit).
+#
 # THE WHEEL, over the menu (it never reaches the world: no zoom, nothing else): over the cards one notch steps the selection to the
 # next (wheel down) / previous available card in the order of the layout (tabs left to right, cards top to bottom, locked and
 # greyed cards skipped), carrying on into the next / previous enabled tab and wrapping round at the ends; the selection highlight
@@ -18,7 +21,7 @@ extends Node
 
 const PLANK_ICON: String = "res://sprites/one_plank.png"
 const BLADE_ICON: String = "res://sprites/saw_blade.png"
-const CATEGORY_ORDER: Array[String] = ["Housing", "Storage", "Food and Water", "Workshop"]
+const CATEGORY_ORDER: Array[String] = ["Housing", "Storage", "Food and Water", "Workshop", "Harbour"]
 const Items = preload("res://scripts/items.gd")
 
 var mode: Node2D
@@ -28,7 +31,8 @@ var _hint: Label
 var _cards_box: VBoxContainer
 var _open_button: Button
 var _tab_buttons: Dictionary = {}
-var _tabs_row: HBoxContainer
+var _tabs_row: HFlowContainer
+var _banner: PanelContainer
 var _scroll: ScrollContainer
 var _categories: Array[String] = []
 var _current: String = ""
@@ -136,8 +140,11 @@ func _build() -> void:
 	_panel.anchor_top = 0.5
 	_panel.anchor_bottom = 0.5
 	var width: int = int(Ui.px(Ui.cfg.menu_width))
+	width = mini(width, int(Ui.screen_size().x) - Ui.px(16) * 2)
 	_panel.offset_left = -width - Ui.px(16)
 	_panel.offset_right = -Ui.px(16)
+	# (should something need more room than that, it grows into the window, never off its right edge)
+	_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
 	_panel.custom_minimum_size.x = width
 	_root.add_child(_panel)
@@ -147,6 +154,7 @@ func _build() -> void:
 	var banner := PanelContainer.new()
 	banner.theme_type_variation = &"Banner"
 	column.add_child(banner)
+	_banner = banner
 	var title := Label.new()
 	title.text = "Build"
 	title.theme_type_variation = &"HeadingLabel"
@@ -163,8 +171,9 @@ func _build() -> void:
 			shown_count += 1
 	_hint.text = "Scroll or press 1-%d to choose, click to place, Esc to close" % mini(9, shown_count)
 	column.add_child(_hint)
-	var tabs := HBoxContainer.new()
-	tabs.add_theme_constant_override("separation", Ui.px(2))
+	var tabs := HFlowContainer.new()
+	tabs.add_theme_constant_override("h_separation", Ui.px(2))
+	tabs.add_theme_constant_override("v_separation", Ui.px(2))
 	tabs.mouse_filter = Control.MOUSE_FILTER_STOP
 	tabs.gui_input.connect(_on_wheel_input.bind(true))
 	column.add_child(tabs)
@@ -225,11 +234,60 @@ func _apply_category() -> void:
 			shown += 1
 	# the list is as tall as its cards, up to what fits under the header
 	if is_instance_valid(_scroll) and shown > 0:
-		var needed: float = shown * (float(Ui.px(Ui.cfg.card_height)) + Ui.px(6)) + (shown - 1) * Ui.px(8)
-		var available: float = maxf(float(Ui.px(120)), Ui.screen_size().y - float(Ui.px(240)))
-		_scroll.custom_minimum_size.y = minf(needed, available)
+		_fit()
 	for category in _tab_buttons:
 		_tab_buttons[category].set_pressed_no_signal(category == _current)
+
+# A card is Ui.cfg.card_height high, or taller when its text needs more lines (a narrow menu). Returns how tall the cards of the current tab are together.
+func _size_cards() -> float:
+	var base: float = float(Ui.px(Ui.cfg.card_height)) + Ui.px(6)
+	var total: float = 0.0
+	for card in cards:
+		var wrap: Control = card["wrap"]
+		if card["category"] != _current:
+			continue
+		var tall: float = maxf(base, (card["card"] as Control).get_combined_minimum_size().y + Ui.px(6))
+		if wrap.custom_minimum_size.y != tall:
+			wrap.custom_minimum_size.y = tall
+		total += tall + (Ui.px(8) if total > 0.0 else 0.0)
+	return total
+
+# The card list gets what the window leaves under the header. When that is less than one card, the hint line goes first, then the title banner.
+func _fit() -> void:
+	if not is_instance_valid(_panel) or not is_instance_valid(_scroll):
+		return
+	var list_height: float = _size_cards()
+	if list_height <= 0.0:
+		return
+	var column: Control = _scroll.get_parent()
+	var frame: float = _panel.get_theme_stylebox("panel").get_minimum_size().y
+	var room: float = Ui.screen_size().y - Ui.PANEL_MARGIN * 2.0 - frame
+	var one_card: float = minf(list_height, float(Ui.px(Ui.cfg.card_height) + Ui.px(6)))
+	var gap: float = float(column.get_theme_constant("separation"))
+	var header: float = _tabs_row.size.y if _tabs_row.size.y > 0.0 else _tabs_row.get_combined_minimum_size().y
+	header += gap
+	var banner_height: float = _banner.get_combined_minimum_size().y + gap
+	var hint_height: float = (_hint.size.y if _hint.size.y > 0.0 else _hint.get_combined_minimum_size().y) + gap
+	var show_banner: bool = true
+	var show_hint: bool = true
+	if room - header - banner_height - hint_height < one_card:
+		show_hint = false
+		if room - header - banner_height < one_card:
+			show_banner = false
+	_banner.visible = show_banner
+	_hint.visible = show_hint
+	if show_banner:
+		header += banner_height
+	if show_hint:
+		header += hint_height
+	var height: float = floorf(minf(list_height, maxf(0.0, room - header)))
+	if _scroll.custom_minimum_size.y != height:
+		_scroll.custom_minimum_size.y = height
+
+# (the tab rows and the wrapped hint settle their heights a frame after the menu is built or the tab changes)
+func _process(_delta: float) -> void:
+	if _open:
+		_fit()
 
 func _make_card(index: int, type: BuildingType) -> void:
 	var height: float = float(Ui.px(Ui.cfg.card_height))
@@ -370,6 +428,8 @@ func _cost_icon(kind: StringName) -> Texture2D:
 		tex = load(PLANK_ICON)
 	elif kind == &"blade":
 		tex = load(BLADE_ICON)
+	elif kind == &"log":
+		tex = load("res://assets/log_icon.png")
 	elif Items.KINDS.has(kind):
 		tex = Items.texture(kind)
 	if tex == null:
@@ -461,7 +521,8 @@ func walk_order() -> Array[int]:
 		if _tab_buttons.has(category) and _tab_buttons[category].disabled:
 			continue
 		for card in cards:
-			if card["category"] == category and not mode.is_unlock_locked(card["type"]) and mode.unavailable_reason(card["type"]) == "":
+			# (the mine entrance is an order, not a building to place: the wheel passes it)
+			if card["category"] == category and not mode.is_unlock_locked(card["type"]) and mode.unavailable_reason(card["type"]) == "" and not card["type"].mine_site:
 				out.append(card["index"])
 	return out
 

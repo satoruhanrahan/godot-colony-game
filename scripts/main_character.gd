@@ -52,7 +52,7 @@ const HAMMER_STRIKE_FRAME: int = CharacterAnimator.HAMMER_STRIKE_FRAME
 # of him (and the spot is free), otherwise in front of him.
 @export var drop_reach: float = 48.0
 # When his hands are full, picking up another item (a tool, a plank, the blade or a log) puts down
-# what he holds at his feet first and takes the new one. Off: "Hands full" (a tool in his hands is always put away or down, see THE ONE RULE).
+# what he holds at his feet first and takes the new one. Off: "Hands full" (a tool in his hands is always set down, see THE ONE RULE).
 @export var swap_on_pickup: bool = true
 # Carrying a bundle of grass or hay: his speed is this share of normal (times his efficiency).
 @export var hay_speed_multiplier: float = 0.9
@@ -684,6 +684,8 @@ func tool_check(tool: StringName, verb: String) -> String:
 # One hammer blow per E press / click on a blueprint that has all its planks. Returns "" if
 # accepted (or quietly ignored), or a message for the HUD.
 func request_hammer(b) -> String:
+	if b.is_mine_site():
+		return load("res://scripts/mine_site.gd").TEXT_COLONIST_DIGS
 	var wrong: String = tool_check(&"hammer", "build")
 	if wrong != "":
 		return wrong
@@ -1003,15 +1005,14 @@ func _finish_order() -> void:
 
 # --- THE ONE RULE FOR PICKING UP (heavy items, the rope drag, the toolbox carry, every item) -----------------------------------------------------------------------------------
 # Holding a TOOL (hammer, shovel, axe, hoe, sickle, fire starter, pickaxe) never stops him: pressing E at anything he can pick up first gets the tool out of his hands, then takes
-# the thing. With a toolbox within toolbox_reach_cells (6) cells the tool goes INTO the box ("Pickaxe put away"); otherwise it is SET DOWN on the nearest free ground beside him
-# ("Set down the pickaxe"), never on a doorstep, the boardwalk or the landing, as an ordinary item with its durability (it can be picked up again, or a colonist's job can take it,
-# or the Hauler returns it to the toolbox when idle). What is not a tool - a heavy item (log, large stone), planks, the saw blade, wheat, a bucket, a basket - is never put away by
-# itself: for a HEAVY pickup (the rope) it says "Hands full"; an ordinary pickup swaps as it always did (swap_on_pickup) or says "Hands full" when that is switched off.
+# the thing. Whatever is picked up, light or heavy, the tool is SET DOWN on the nearest free ground beside him ("Set down the hammer"), never on a doorstep, the boardwalk or the landing,
+# as an ordinary item with its durability (it can be picked up again, or a colonist's job can take it, or the Hauler returns it to the toolbox when idle). A pickup NEVER sends a tool into a
+# toolbox: only 'Put away' and the swap in a toolbox's own panel do that. What is not a tool - a heavy item (log, large stone), planks, the saw blade, wheat, a bucket, a basket - is never
+# put down by this rule: for a HEAVY pickup (the rope) it says "Hands full"; an ordinary pickup swaps as it always did (swap_on_pickup) or says "Hands full" when that is switched off.
 const HAND_TOOLS: Array[StringName] = [&"hammer", &"shovel", &"axe", &"hoe", &"sickle", &"fire_starter", &"pickaxe", &"torch"]
 const HANDS_FULL: String = "Hands full"
-@export var toolbox_reach_cells: float = 6.0
 
-# A tool in his hands (and nothing else): the one thing the rule puts away or down by itself.
+# A tool in his hands (and nothing else): the one thing the rule sets down by itself.
 func holding_hand_tool() -> bool:
 	return held_tool != &"" and HAND_TOOLS.has(held_tool) and not dragger.is_dragging() and carrying_planks <= 0 and not carrying_blade and carrying_together == null
 
@@ -1023,41 +1024,21 @@ func pickup_block(allow_swap: bool) -> String:
 		return ""
 	return HANDS_FULL
 
-# The rule, done: gets his hands ready for a pickup. "" = go ahead (the tool is in the box or on the ground, the message said); else the refusal ("Hands full").
+# The rule, done: gets his hands ready for a pickup. "" = go ahead (the tool is on the ground, the message said); else the refusal ("Hands full").
 func prepare_pickup(allow_swap: bool) -> String:
 	var block: String = pickup_block(allow_swap)
 	if block != "":
 		return block
 	if holding_hand_tool():
-		_put_tool_away_or_down()
+		_set_tool_down()
 	return ""
 
 func _tool_name(kind: StringName) -> String:
 	return Items.name_of(kind) if Items.is_item(kind) else ToolWear.capital(kind)
 
-# The nearest toolbox (not being carried) within toolbox_reach_cells of him that takes this tool, or null.
-func toolbox_for_tool(kind: StringName) -> Node2D:
-	var best: Node2D = null
-	var best_d: float = toolbox_reach_cells * 32.0
-	for box in get_tree().get_nodes_in_group("toolboxes"):
-		if box.is_carried() or not box.accepts_kind(kind) or not box.has_room(kind):
-			continue
-		var d: float = position.distance_to(box.global_position)
-		if d <= best_d:
-			best_d = d
-			best = box
-	return best
-
-func _put_tool_away_or_down() -> void:
-	var kind: StringName = held_tool
-	var label: String = _tool_name(kind)
-	var box: Node2D = toolbox_for_tool(kind)
-	if box != null:
-		var put_kind: StringName = _unhold()
-		box.add_item(put_kind, 0, _unheld_dur)
-		AudioManager.play("drop", box.global_position)
-		_say("%s put away" % label)
-		return
+# THE ONE DROP PATH of the pickup rule (every pickup goes through it): the tool in his hands goes onto the nearest free ground beside him, with its condition.
+func _set_tool_down() -> void:
+	var label: String = _tool_name(held_tool)
 	var tool_kind: StringName = _unhold()
 	_place_item(tool_kind, _tool_set_down_spot())
 	AudioManager.play("drop", position, 1.0)
@@ -1156,6 +1137,19 @@ func deliver_stone(b) -> String:
 	AudioManager.play("stone_place", b.global_position)
 	return ""
 
+# E at a blueprint that lists logs (the pier) with a log in tow: the log is used up.
+func deliver_log(b) -> String:
+	if not dragging_log():
+		return ""
+	if b.material_missing(&"log") <= 0 or not b.add_material(&"log"):
+		return "It needs no more logs."
+	dragger.release()
+	if drag_tree != null:
+		drag_tree.finish_log()
+	drag_tree = null
+	AudioManager.play("stone_place", b.global_position)
+	return ""
+
 # E at a Storage with a large stone: it is stood in the Storage's yard (never in the logs' stock).
 func store_stone_in(storage) -> String:
 	if not dragging_stone():
@@ -1213,9 +1207,9 @@ func take_plank_from(src) -> bool:
 		src.planks_ready -= 1
 		got = true
 	if got:
-		# A tool in his hands goes away first (the one rule); anything else that was in them (swap_on_pickup) goes down at his feet.
+		# A tool in his hands goes down first (planks are heavy); anything else that was in them (swap_on_pickup) goes down at his feet.
 		if carrying_planks <= 0 and holding_hand_tool():
-			_put_tool_away_or_down()
+			_set_tool_down()
 		var old: StringName = &"" if carrying_planks > 0 else _unhold()
 		carrying_planks += 1
 		_place_item(old, position)
@@ -1967,6 +1961,7 @@ func remove_bedding_from(bed) -> String:
 
 # E at a blueprint with empty hands, before any hammer hit: one delivered plank comes out into his hands.
 func take_back_plank_from(b) -> String:
+	# (a plank comes out first when there is one: that is a heavy pickup)
 	var blocked: String = prepare_pickup(false)
 	if blocked != "":
 		return blocked
@@ -1975,6 +1970,21 @@ func take_back_plank_from(b) -> String:
 		return "Work has begun: the planks can no longer be taken back"
 	if back == &"plank":
 		carrying_planks += 1
+	elif back == &"log":
+		# (a log is no hand item: it comes out onto the rope)
+		var log_tree: Node2D = load("res://scripts/logistics.gd").spawn_loose_log(b.get_parent(), position + Vector2(0.0, 10.0))
+		var trunk: Sprite2D = log_tree.claim_log(self)
+		dragger.pickup_point(trunk, log_pickup_offset)
+		dragger.attach(trunk)
+		drag_tree = log_tree
+		sprite.flip_h = dragger.pickup_away < 0.0
+	elif back == &"large_stone":
+		var stone: Sprite2D = LargeStone.spawn(b.get_parent(), position + Vector2(0.0, 10.0))
+		dragger.pickup_point(stone, log_pickup_offset)
+		dragger.attach(stone)
+		stone.set_meta(&"claimed_by", self)
+		drag_tree = null
+		sprite.flip_h = dragger.pickup_away < 0.0
 	else:
 		held_tool = back
 	AudioManager.play("pickup", position)
@@ -2159,26 +2169,95 @@ func start_dismantle_work(target) -> bool:
 
 # --- The basket and berries -----------------------------------------------------------------------------
 
-# What E does at a crate now (the prompt's verb): a berry or an item it takes goes in, a basket with berries pours,
-# an empty basket fills, empty hands take what the crate offers (Shift+E steps to the next kind); with anything
-# else the crate does not take it.
-const CRATE_ITEMS: Array[StringName] = [&"seed_bag", &"wheat_sheaf", &"flour", &"flatbread", &"iron_ingot"]
+# What he may put into a crate or take from it. use_crate is one move with what he holds (a berry or an item it takes goes in, a basket with berries pours, an empty basket fills, empty
+# hands take the crate's selected kind); the crate's panel (crate_panel.gd) uses crate_take and crate_put.
+const CRATE_ITEMS: Array[StringName] = [&"seed_bag", &"wheat_sheaf", &"flour", &"flatbread", &"iron_ingot", &"iron_ore", &"clay", &"charcoal", &"bloom"]
+# Things a crate that takes them (the starting crate) keeps with their state; they go in only when empty.
+const CRATE_THINGS: Array[StringName] = [&"bucket", &"dough_board"]
 
-func crate_verb(crate = null) -> String:
-	if held_tool == &"berry":
-		return "Add berry"
-	if CRATE_ITEMS.has(held_tool):
-		return "Add %s" % Items.name_of(held_tool).to_lower()
-	if held_tool == &"basket":
-		return "Pour berries" if basket_berries > 0 else "Fill basket"
-	if not hands_occupied():
-		var kind: StringName = crate.selected_kind() if crate != null else &"berry"
-		if kind == &"":
-			return "Take"
-		var name: String = "berry" if kind == &"berry" else Items.name_of(kind).to_lower()
-		var more: bool = crate != null and crate.kinds_present().size() > 1
-		return "Take %s%s" % [name, "  (Shift: next)" if more else ""]
-	return "Use"
+# Why what he holds cannot go into a crate just now ("" = it can).
+func _crate_refusal() -> String:
+	if held_tool == &"bucket" and held_scoops > 0:
+		return "Empty the bucket first."
+	if held_tool == &"dough_board" and (bool(held_board.get("flour", false)) or bool(held_board.get("water", false)) or bool(held_board.get("dough", false))):
+		return "Clear the dough board first."
+	return ""
+
+# The crate panel's button for what he holds: "Put away Bucket", "Pour berries", or "" (nothing the crate takes).
+func crate_put_text(crate) -> String:
+	if dragger.is_dragging() or carrying_planks > 0 or carrying_blade or held_tool == &"":
+		return ""
+	if held_tool == &"basket" and basket_berries > 0:
+		return "Pour berries" if crate.accepts(&"berry") else ""
+	if not crate.accepts(held_tool):
+		return ""
+	var name: String = "Basket" if held_tool == &"basket" else ("Berry" if held_tool == &"berry" else Items.name_of(held_tool))
+	return "Put away %s" % name
+
+# The panel's button: what he holds goes into the crate. Returns "" or a message.
+func crate_put(crate) -> String:
+	if state != State.FREE or crate_put_text(crate) == "":
+		return ""
+	# (an empty basket is stored; use_crate would fill it)
+	if held_tool == &"basket" and basket_berries <= 0:
+		if crate.is_full():
+			return "The crate is full."
+		crate.add_stock(&"basket", {"amount": 0, "dur": hands.durability})
+		held_tool = &""
+		AudioManager.play("drop", crate.global_position)
+		return ""
+	return use_crate(crate)
+
+# One thing of a crate entry (crate.entries()) goes into his hands, one thing at a time: with something the crate takes already in them it is a swap; a tool is first set down
+# (THE ONE RULE FOR PICKING UP, below); planks, the saw blade or a dragged load say "Hands full".
+# Berries with a basket in hand go into the basket. Returns "" or a message.
+func crate_take(crate, entry: Dictionary) -> String:
+	if state != State.FREE:
+		return ""
+	var kind: StringName = entry["kind"]
+	if kind == &"berry" and held_tool == &"basket":
+		var clock: Node = _game_clock()
+		var room: int = (clock.basket_capacity if clock != null else 6) - basket_berries
+		if room <= 0:
+			return "The basket is full."
+		basket_berries += crate.take_item(&"berry", room)
+		AudioManager.play("berry_pick", crate.global_position)
+		return ""
+	if dragger.is_dragging() or carrying_planks > 0 or carrying_blade or (held_tool != &"" and not crate.accepts(held_tool) and not holding_hand_tool()):
+		return HANDS_FULL
+	if held_tool == &"basket" and basket_berries > 0:
+		return "Empty the basket first."
+	if held_tool != &"" and _crate_refusal() != "":
+		return _crate_refusal()
+	if holding_hand_tool() and not crate.accepts(held_tool):
+		_set_tool_down()
+	var got: Dictionary = crate.take_entry(entry)
+	if not got.get("ok", false):
+		return ""
+	var old: StringName = _unhold()
+	var old_dur: int = _unheld_dur
+	var old_seeds: int = _unheld_seeds
+	var state_of: Dictionary = got.get("state", {})
+	held_tool = kind
+	hands.durability = int(state_of.get("dur", -1))
+	match kind:
+		&"seed_bag":
+			held_seeds = maxi(0, int(got.get("seeds", 0)))
+		&"bucket":
+			held_scoops = int(state_of.get("amount", 0))
+		&"basket":
+			basket_berries = int(state_of.get("amount", 0))
+		&"dough_board":
+			held_board = state_of.get("board", {"flour": false, "water": false, "dough": false})
+	# the old one goes in where the taken one was
+	if old == &"seed_bag":
+		crate.add_bag(old_seeds)
+	elif old == &"bucket" or old == &"basket" or old == &"dough_board":
+		crate.add_stock(old, {"amount": 0, "dur": old_dur})
+	elif old != &"":
+		crate.add_item(old, 1)
+	AudioManager.play("berry_pick" if kind == &"berry" else ("basket_pickup" if kind == &"basket" else "pickup"), crate.global_position)
+	return ""
 
 # E / click at a crate. Returns "" or a message.
 func use_crate(crate) -> String:
@@ -2194,6 +2273,16 @@ func use_crate(crate) -> String:
 		held_tool = &""
 		crate.open_lid()
 		AudioManager.play("berry_drop", crate.global_position)
+		return ""
+	if CRATE_THINGS.has(held_tool) and crate.accepts(held_tool):
+		if _crate_refusal() != "":
+			return _crate_refusal()
+		if crate.is_full():
+			return "The crate is full."
+		crate.add_stock(held_tool, {"dur": hands.durability})
+		held_tool = &""
+		crate.open_lid()
+		AudioManager.play("drop", crate.global_position)
 		return ""
 	if CRATE_ITEMS.has(held_tool):
 		if crate.is_full():
@@ -2236,6 +2325,19 @@ func use_crate(crate) -> String:
 			held_seeds = maxi(0, crate.take_bag())
 			held_tool = &"seed_bag"
 			AudioManager.play("pickup", crate.global_position)
+		elif kind == &"bucket" or kind == &"basket" or kind == &"dough_board":
+			var got: Dictionary = crate.take_stock(kind)
+			var state_of: Dictionary = got.get("state", {})
+			held_tool = kind
+			if kind == &"bucket":
+				held_scoops = int(state_of.get("amount", 0))
+				hands.durability = int(state_of.get("dur", -1))
+			elif kind == &"basket":
+				basket_berries = int(state_of.get("amount", 0))
+			else:
+				held_board = state_of.get("board", {"flour": false, "water": false, "dough": false})
+				hands.durability = int(state_of.get("dur", -1))
+			AudioManager.play("basket_pickup" if kind == &"basket" else "pickup", crate.global_position)
 		else:
 			crate.take_item(kind, 1)
 			held_tool = kind
@@ -2243,15 +2345,6 @@ func use_crate(crate) -> String:
 		crate.open_lid()
 		return ""
 	return "The crate does not take that."
-
-# Shift+E at a crate with empty hands: the next kind of thing in it.
-func crate_cycle(crate) -> String:
-	if hands_occupied():
-		return ""
-	var kind: StringName = crate.cycle_kind()
-	if kind == &"":
-		return "The crate is empty."
-	return "%s (%d)" % [Items.name_of(kind) if kind != &"berry" else "Berries", crate.count_of(kind)]
 
 # E / click at a basket on the ground: picks it up (with its berries). With his hands full it is a swap
 # (swap_on_pickup) or a refusal. Returns "" or a message.

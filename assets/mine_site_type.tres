@@ -1,0 +1,24 @@
+[gd_resource type="Resource" script_class="BuildingType" format=3]
+
+[ext_resource type="Script" path="res://scripts/building_type.gd" id="1"]
+[ext_resource type="Texture2D" path="res://sprites/mine_entrance.png" id="2"]
+
+[resource]
+script = ExtResource("1")
+type_name = "Mine entrance"
+category = "Mine"
+description = "Dig mine entrance: click a rocky mound. A colonist brings the timber, then digs with the pickaxe. Only one mine."
+unlock_requirement = "none"
+texture = ExtResource("2")
+sprite_offset = Vector2(2, -28)
+cost_label = "4 planks + 2 logs"
+plank_cost = 4
+build_time = 30.0
+BUILD_HITS = 30
+capacity = 0
+footprint = Vector2i(2, 1)
+mine_site = true
+dig_hits = 30
+materials = {
+"log": 2
+}

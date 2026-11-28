@@ -179,6 +179,8 @@ func role_text(c: Node) -> String:
 
 func _row_text(c: Node) -> String:
 	var tags: Array = []
+	if c.fear != null and c.fear.active:
+		tags.append("frightened")
 	if c.home == null:
 		tags.append("no bed")
 	if c.leave_ordered:

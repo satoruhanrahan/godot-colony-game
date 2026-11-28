@@ -22,6 +22,7 @@ const ICON_PATHS: Dictionary = {&"chop": "res://ui/designation_axe.png", &"build
 const HINT: String = "Drag to mark, click a marked item to unmark, right-click or Esc to finish."
 const DIG_HINT: String = "Drag to mark the rock to dig, click a marked cell to unmark, right-click or Esc to finish."
 const ENTER_MINE_TEXT: String = "Enter the mine to mark cells to dig"
+const MINE_HINT: String = "Click a rocky mound to dig the mine entrance into it (its open side, the south, must face free ground). Right-click or Esc to cancel."
 const ARMED_TEXT: String = "Go into the mine to mark cells to dig. Esc or right-click to cancel."
 const CLICK_PX: float = 5.0
 
@@ -64,6 +65,9 @@ class ZoneLayer extends Control:
 	# and the sprout on each zone's corner: [{"pos": Vector2, "px": int}].
 	var farm: Array = []
 	var farm_icons: Array = []
+	# The cells the mine entrance would take under the cursor (screen rectangles) and whether the place is valid (the order 'Dig mine entrance').
+	var hover: Array = []
+	var hover_ok: bool = false
 	const SPROUT: Array = [".G.G.", ".GGG.", "..B..", "..B..", ".BBB."]
 	func _init() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -100,6 +104,10 @@ class ZoneLayer extends Control:
 		for r in rects:
 			draw_rect(r, Color(1.0, 0.93, 0.55, 0.12), true)
 			draw_rect(r, Color(1.0, 0.93, 0.55, 0.7), false, 2.0)
+		for hr in hover:
+			var hc: Color = Color(0.45, 1.0, 0.5) if hover_ok else Color(1.0, 0.35, 0.3)
+			draw_rect(hr, Color(hc.r, hc.g, hc.b, 0.28), true)
+			draw_rect(hr, Color(hc.r, hc.g, hc.b, 0.95), false, 2.0)
 		if drag.size != Vector2.ZERO:
 			var color: Color = Color(1.0, 0.45, 0.35) if drag_erase else Color(0.55, 0.95, 0.6)
 			draw_rect(drag, Color(color.r, color.g, color.b, 0.15), true)
@@ -149,6 +157,8 @@ func is_active() -> bool:
 
 # The button of a mode that works in one place only (Dig), pressed elsewhere: the banner says where to go and the mode starts when the player gets there.
 func arm(who) -> void:
+	if who != null and who.has_method("refuse_if_scared") and who.refuse_if_scared():
+		return
 	if active:
 		leave()
 	colonist = who
@@ -207,6 +217,9 @@ func _update_armed() -> void:
 # --- Starting and ending -----------------------------------------------------------------------------------------------------
 
 func start(who, task_type: StringName) -> void:
+	# (a Frightened colonist takes no task; "Anyone" is not a colonist)
+	if who != null and who.has_method("refuse_if_scared") and who.refuse_if_scared():
+		return
 	if active:
 		leave()
 	armed = false
@@ -222,7 +235,7 @@ func start(who, task_type: StringName) -> void:
 	_preview = []
 	_banner_title.visible = true
 	_banner_title.text = Orders.TASK_NAMES[type]
-	_banner_label.text = DIG_HINT if type == &"dig" else HINT
+	_banner_label.text = DIG_HINT if type == &"dig" else (MINE_HINT if type == &"mine" else HINT)
 	_banner.visible = true
 	Ui.sfx("ui_open")
 
@@ -243,6 +256,7 @@ func _end() -> void:
 	_zones.queue_redraw()
 	_banner.visible = false
 	_clear_dig_preview()
+	_zones.hover = []
 	var player: Node = get_tree().get_first_node_in_group("player")
 	if player != null:
 		player.designating = false
@@ -512,6 +526,51 @@ func _apply_dig(a: Vector2, b: Vector2, erase: bool) -> Dictionary:
 					message = "Solid rock"
 	return {"count": count, "removing": false, "message": message}
 
+# --- The order 'Dig mine entrance': one click on a rocky mound places the blueprint (mine_site.gd) and gives it to the colonist (his build task) ---------------------------------------
+
+# The site the cursor asks for and the answer: {"cell": left cell of the mound or NONE, "ok", "text"}.
+func mine_choice(world_point: Vector2) -> Dictionary:
+	var cursor := Vector2i(floori(world_point.x / 32.0), floori(world_point.y / 32.0))
+	var cell: Vector2i = MineSite.candidate(cursor)
+	if cell == MineSite.NONE:
+		var why: String = MineSite.availability(get_tree())
+		return {"cell": cell, "ok": false, "text": why if why != "" else MineSite.TEXT_MOUND}
+	var r: Dictionary = MineSite.check(get_tree(), cell)
+	return {"cell": cell, "ok": bool(r["ok"]), "text": String(r["text"])}
+
+func _apply_mine(at: Vector2) -> int:
+	var choice: Dictionary = mine_choice(at)
+	if not bool(choice["ok"]):
+		_say(String(choice["text"]))
+		return 0
+	var r: Dictionary = MineSite.order(get_tree(), choice["cell"], colonist)
+	_say(String(r["text"]))
+	if not bool(r["ok"]):
+		return 0
+	_zones.hover = []
+	leave()
+	return 1
+
+# While the mode is on: the cells under the cursor green (a good place) or red, and why not in words beside it.
+func _update_mine_hover() -> void:
+	if not (active and type == &"mine"):
+		return
+	var vp: Viewport = get_viewport()
+	var m: Vector2 = get_global_mouse_position()
+	var choice: Dictionary = mine_choice(m)
+	var rects: Array = []
+	var cell: Vector2i = choice["cell"]
+	if cell != MineSite.NONE:
+		for c in MineSite.face_cells(cell):
+			rects.append(Rect2(Ui.to_screen(vp, Vector2(c) * 32.0), Vector2.ZERO).expand(Ui.to_screen(vp, (Vector2(c) + Vector2.ONE) * 32.0)))
+	_zones.hover = rects
+	_zones.hover_ok = bool(choice["ok"])
+	_zones.queue_redraw()
+	if not bool(choice["ok"]):
+		Ui.world_text("mine_reason", vp, m + Vector2(0.0, -14.0), String(choice["text"]), "small", Color(1.0, 0.55, 0.45))
+	else:
+		Ui.world_text("mine_reason", vp, m + Vector2(0.0, -14.0), MineSite.cost_line(get_tree()), "small", Color(0.6, 0.95, 0.55))
+
 func _clear_dig_preview() -> void:
 	var room: MineInterior = _mine_room()
 	if room != null and not room.preview_cells.is_empty():
@@ -545,6 +604,8 @@ func _noun(count: int) -> String:
 # THE ONE WAY a selection is made, for every kind: marks what is under the click / inside the box (a plain click on ONE thing that is already marked
 # unmarks it; a drag only ever adds), says what happened, and returns how many things it touched (0 = nothing there).
 func _apply(a: Vector2, b: Vector2, erase: bool) -> int:
+	if type == &"mine":
+		return _apply_mine(a)
 	var is_click: bool = a.distance_to(b) < CLICK_PX
 	var count: int = 0
 	var removing: bool = erase
@@ -682,6 +743,7 @@ func _process(delta: float) -> void:
 	if not (active and _from != Vector2.INF) and not _farm_preview.is_empty():
 		_farm_preview = []
 	_update_dig_preview()
+	_update_mine_hover()
 	_update_armed()
 	_banner_place()
 	_update_marks()

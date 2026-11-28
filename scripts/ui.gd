@@ -306,6 +306,58 @@ func _make_layers() -> void:
 	pause_layer = made[0]
 	pause_root = made[1]
 
+# --- Fitting a panel into the window -----------------------------------------------------------------------------
+
+# The free border a panel keeps round it.
+const PANEL_MARGIN: float = 6.0
+
+# A panel whose part under the title is in `scroll` (holding `content`): the scroll area is as big as the content, up to what the window leaves, and scrolls when the content is bigger.
+# Call it whenever the content may have changed, before the panel is sized and placed.
+func fit_scroll(panel: PanelContainer, scroll: ScrollContainer, content: Control) -> void:
+	if not is_instance_valid(panel) or not is_instance_valid(scroll) or not is_instance_valid(content):
+		return
+	var want: Vector2 = content.get_combined_minimum_size()
+	var frame: Vector2 = panel.get_theme_stylebox("panel").get_minimum_size()
+	var above: float = panel.get_combined_minimum_size().y - frame.y - scroll.get_combined_minimum_size().y
+	var room: Vector2 = screen_size() - Vector2(PANEL_MARGIN, PANEL_MARGIN) * 2.0 - frame - Vector2(0.0, above)
+	var tall: bool = want.y > room.y
+	var wide: bool = want.x > room.x
+	var bar_x: float = scroll.get_v_scroll_bar().get_combined_minimum_size().x if tall else 0.0
+	var bar_y: float = scroll.get_h_scroll_bar().get_combined_minimum_size().y if wide else 0.0
+	var fit := Vector2(minf(want.x + bar_x, maxf(40.0, room.x)), minf(want.y + bar_y, maxf(40.0, room.y)))
+	if scroll.custom_minimum_size != fit:
+		scroll.custom_minimum_size = fit
+
+# In a window too narrow for a panel's longest lines, those lines wrap instead of widening it: every one-line Label under `content` that is wider than the room it has (the window less what
+# stands beside it in its row) is wrapped to that width; one that fits again goes back to one line. Call it before fit_scroll.
+func wrap_to_window(panel: PanelContainer, content: Control) -> void:
+	if not is_instance_valid(panel) or not is_instance_valid(content):
+		return
+	var room: float = screen_size().x - PANEL_MARGIN * 2.0 - panel.get_theme_stylebox("panel").get_minimum_size().x - float(px(24))
+	for found in content.find_children("*", "Label", true, false):
+		var label: Label = found
+		var wrapped: bool = label.has_meta(&"fit_wrapped")
+		if label.autowrap_mode != TextServer.AUTOWRAP_OFF and not wrapped:
+			continue
+		var available: float = room
+		var node: Control = label
+		while node != content:
+			var parent: Control = node.get_parent()
+			if parent is HBoxContainer:
+				for other in parent.get_children():
+					if other != node and other is Control and other.visible:
+						available -= other.get_combined_minimum_size().x + parent.get_theme_constant("separation")
+			node = parent
+		var natural: float = label.get_theme_font("font").get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.get_theme_font_size("font_size")).x
+		if natural > available:
+			label.set_meta(&"fit_wrapped", true)
+			label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			label.custom_minimum_size.x = maxf(60.0, floorf(available))
+		elif wrapped:
+			label.remove_meta(&"fit_wrapped")
+			label.autowrap_mode = TextServer.AUTOWRAP_OFF
+			label.custom_minimum_size.x = 0.0
+
 # --- Labels --------------------------------------------------------------------------------------------------------
 
 # A Label in the UI's style (kind: "small", "body", "bold", "heading"), not yet in the tree. It is restyled when the
@@ -397,15 +449,22 @@ func _process(_delta: float) -> void:
 			var point := Vector2(rect.position.x + rect.size.x * 0.5, rect.end.y)
 			world_text(label, label.get_viewport(), point, label.text, entry[2], null, entry[1])
 	var frame: int = Engine.get_process_frames()
+	# (text that is no longer shown is emptied: this layer outlives the world, and a name left in a hidden label would carry over into the next game)
 	if _prompt_box != null and _prompt_box.visible and _prompt_touched < frame - 1:
 		_prompt_box.visible = false
+		_prompt_verb.text = ""
 	for key in _world_labels.keys():
 		var label: Label = _world_labels[key]
-		if not is_instance_valid(label):
+		# (the thing the text belonged to is gone, a freed crate's count: its label goes too)
+		var orphan: bool = typeof(key) == TYPE_OBJECT and not is_instance_valid(key)
+		if orphan or not is_instance_valid(label):
+			if is_instance_valid(label):
+				label.queue_free()
 			_world_labels.erase(key)
 			_touched.erase(key)
 		elif label.visible and int(_touched.get(key, -10)) < frame - 1:
 			label.visible = false
+			label.text = ""
 
 # --- The "E  verb" prompt of the thing under the mouse ---------------------------------------------------------------
 

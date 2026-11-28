@@ -1,0 +1,61 @@
+{
+ "name": "save_a2",
+ "task": "save",
+ "area": 2,
+ "n": 0,
+ "mode": "headless",
+ "seconds": 8.0,
+ "ok": true,
+ "script_errors": 0,
+ "first_errors": [],
+ "timed_out": false,
+ "launcher": [
+  "   at: cleanup (core/object/object.cpp:2536)",
+  "exit 0 after 7 s; output in C:\\Users\\Sator\\AppData\\Local\\Temp\\colony_scale\\out\\save_a2",
+  "processes: 1 started here, 0 of them still running",
+  "  your editor (left alone): 22768"
+ ],
+ "data": {
+  "area": 2,
+  "counts": {
+   "berry_bushes": 32,
+   "boulders": 11,
+   "build_blockers": 16,
+   "cells": 2916,
+   "clay_deposits": 22,
+   "grass_patches": 39,
+   "ground_items": 70,
+   "land_cells": 1062,
+   "land_square": 36,
+   "map": "54x54",
+   "nodes": 1033,
+   "objects": 4144,
+   "rocky_mounds": 1,
+   "trees": 35
+  },
+  "display": "headless",
+  "enter_tree_ms": 535.773,
+  "first_frames_ms": 243.031,
+  "instantiate_ms": 1.364,
+  "n": 0,
+  "save": {
+   "binary_kb": 15.13,
+   "colonists": 20,
+   "json_kb": 9.43,
+   "json_ms": 0.342,
+   "load_state_ms": 69.524,
+   "read_parse_ms": 0.774,
+   "save_state_ms": 0.185,
+   "world_binary_kb": 36.0,
+   "world_binary_ms": 0.28,
+   "world_binary_zstd_kb": 2.5,
+   "world_json_kb": 26.8,
+   "world_json_ms": 1.264,
+   "world_parse_binary_ms": 0.35,
+   "world_snapshot_ms": 0.379,
+   "world_things": 214,
+   "write_ms": 1.037
+  },
+  "task": "save"
+ }
+}

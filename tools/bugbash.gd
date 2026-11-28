@@ -14,6 +14,13 @@ extends Node
 #     BB_SPEED=5       Engine.time_scale (how much faster than real time)       BB_SEED=1   the random seed
 #     BB_LOG=res://tools/bugbash_log.txt    where the log goes                  BB_QUIT=1   quit at the end (default 1)
 #     BB_MINERS=2      (scenario 11 only) one crew size instead of 1, 2, 3 and 4
+#     BB_LANDED=1      the world is made as a game with the voyage makes it (a landing site, the player's ship at anchor, his rowboat beached, the player and the friend ashore: GameStart.landing_site / vessel_state), not at the old fixed spot; the bug-bash
+#                      then runs. BB_PIER=1 (with BB_LANDED=1) also puts a FINISHED pier in the world (Pier.spawn: the ships dock at it); without it the ships anchor offshore.
+#     BB_MINE=1        (with BB_LANDED=1) also spawns a FINISHED mine entrance on the first rocky mound (GameStart.spawn_finished_mine) for scenarios 9, 10 and 11: a landed world has no natural mine.
+#     BB_FIXED_START=1 is the bug-bash's way: the game's voyage (voyage.gd: the ship, the anchor, the rowboat, run by the Shell) is skipped and the world starts at the old fixed spot. This scene makes the world itself,
+#                      never through the Shell, so it has no intro; the line in _ready sets the variable anyway for anything that does start a Shell.
+#     BB_NO_FEAR=1     THE DEFAULT HERE: nobody is Frightened on their first day (colonist_fear.gd), so every other scenario has its colonists at work from the start; scenario 12
+#                      switches the fear on for itself. BB_NO_FEAR=0 switches it on for every scenario.
 #     BB_TRACE=1       also logs every job start, every message and a 10-second heartbeat (for chasing a problem down)
 #   A full pass is about 20 real minutes with 8 processes side by side (seeds 1 and 2 x fresh/big x [scenario 1] and [scenarios 2-7]; one process runs one log file:
 #   give each its own BB_LOG). One run is BB_MINUTES game minutes at BB_SPEED, i.e. 2 real minutes for 10 minutes at the default speed.
@@ -80,6 +87,11 @@ extends Node
 # STUCK in the mine for more than 60 s (no movement, no strike, no cell dug), ore lost or duplicated (the older ore count), a CLAIM left on a cell nobody is digging, a mark nobody digs for 100 s
 # while a free Miner could, a MARK that waits for the way to open and the Orders panel does not say so, a tool left in the mine, a torch lost or made (box + pockets + set = what there was),
 # a colonist hidden without a reason (the view guard's own check, for everybody).
+# SCENARIO 12 (the first day's fear): the friend and five settlers step ashore Frightened (the run lasts three game days, so they calm down and go to work inside it). The scripted player gives them
+# orders of every kind (all must be refused, nothing changed), marks trees for "Anyone" and for a calm one, walks about, goes into houses, storage and the mine, sleeps through the
+# night (the time skip), forces their hunger and tiredness, reads letters and now and then calms everybody. Checked every second: a Frightened one with a job, a tool, a load, a claim,
+# a task or another stance, one left far behind while the player stands still, one standing on a door, a fear that outlives its time; two bubbles for one colonist, bubbles lying over
+# one another or out of the window, a bubble shown while a letter is open.
 # NAMES AND TYPES: every second the displayed name of what the player holds (the slot's text and the hover line), of every thing lying about (items, large stones) and the Orders
 # text of whoever drags a heavy thing is compared with the thing's id (HeavyItem / Items: a large stone is never called a log, a log never a stone); every blueprint's delivered
 # materials are checked against what it lists (a blueprint that holds a kind it does not list, or lists a kind nothing can deliver, can never be completed).
@@ -98,7 +110,7 @@ const WaterMap = preload("res://scripts/water_map.gd")
 
 var minutes: float = 10.0
 var speed: float = 5.0
-var scenarios: Array = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+var scenarios: Array = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 var states: Array = ["fresh", "big"]
 var roles_s1: Array = ROLES
 var log_path: String = "res://tools/bugbash_log.txt"
@@ -147,15 +159,23 @@ var _frame_pos: Vector2 = Vector2.ZERO
 var _entering_since: float = -1.0
 var _hunger_zero_since: float = -1.0
 var _rest_zero_since: float = -1.0
+# Is a friend at energy 0 getting anywhere: where he was at the start of the 6 s now being looked at, and the answer for the last 6 s.
+var _wind_from: Vector2 = Vector2.INF
+var _wind_from_at: float = 0.0
+var _wind_moving: bool = true
 var _stats: Dictionary = {}
 
 class BugLogger extends Logger:
 	var owner_node = null
 	# (the game's own prints that name a thing dropped by a timer: ColonistTools.drop_here's "ITEM DROPPED ... for N seconds" and the sleep time-out's "set down beside his house")
 	func _log_message(message: String, error: bool) -> void:
-		if owner_node != null and not error and (message.begins_with("ITEM DROPPED") or message.contains("set down beside his house")):
+		# (not this log's own PROBLEM lines, which quote them: each was caught again and made a new problem out of itself)
+		if owner_node != null and not error and not message.begins_with("PROBLEM") and (message.begins_with("ITEM DROPPED") or message.contains("set down beside his house")):
 			owner_node.collect_message(message.strip_edges())
 	func _log_error(function: String, file: String, line: int, code: String, rationale: String, _editor_notify: bool, error_type: int, backtraces: Array) -> void:
+		# (a missing optional art file says so once, on purpose: not a problem)
+		if code.begins_with("Voyage art:") or rationale.begins_with("Voyage art:"):
+			return
 		if owner_node != null:
 			var where: String = ""
 			for bt in backtraces:
@@ -212,7 +232,14 @@ func flag(cat: String, key: String, text: String) -> void:
 
 # --- Start -----------------------------------------------------------------------------------------------------------------------
 
+# What BB_NO_FEAR is for every scenario but the twelfth.
+var _fear_env: String = "1"
+
 func _ready() -> void:
+	OS.set_environment("BB_FIXED_START", "1")
+	if OS.get_environment("BB_NO_FEAR") != "":
+		_fear_env = OS.get_environment("BB_NO_FEAR")
+	OS.set_environment("BB_NO_FEAR", _fear_env)
 	Engine.max_fps = 60
 	minutes = float(OS.get_environment("BB_MINUTES")) if OS.get_environment("BB_MINUTES") != "" else 10.0
 	speed = float(OS.get_environment("BB_SPEED")) if OS.get_environment("BB_SPEED") != "" else 5.0
@@ -284,6 +311,10 @@ func _run_all() -> void:
 						scenario_name = "S11-%d" % n
 						_mn_n = n
 						await _run_one(st, [], "miners")
+				12:
+					OS.set_environment("BB_NO_FEAR", "0")
+					await _run_one(st, [&"lumberjack", &"builder", &"hauler"], "fear")
+					OS.set_environment("BB_NO_FEAR", _fear_env)
 
 
 # --- The worlds --------------------------------------------------------------------------------------------------------------------
@@ -297,11 +328,23 @@ func _new_world(st: String) -> void:
 	_runs += 1
 	# (a letter left open by the last world's ship has stopped the game: the new world starts running)
 	get_tree().paused = false
-	world = load("res://scenes/lumberjack_test.tscn").instantiate()
-	if st == "big":
-		world.opening_mode = false
-	add_child(world)
-	await get_tree().create_timer(0.3).timeout
+	if OS.get_environment("BB_LANDED") == "1" and st != "big":
+		world = await LandingSites.landed_world(self, load("res://scenes/lumberjack_test.tscn"), int(OS.get_environment("BB_SEED")) if OS.get_environment("BB_SEED") != "" else 11)
+		await get_tree().create_timer(0.3).timeout
+		var landed_colony: Node = get_tree().get_first_node_in_group("colony")
+		if OS.get_environment("BB_MINE") == "1":
+			world.spawn_finished_mine()
+		if OS.get_environment("BB_PIER") == "1":
+			var site: Dictionary = Pier.first_site(get_tree(), 5, WaterMap.landing_point())
+			if not site.is_empty():
+				Pier.spawn(world, site["shore"], site["dir"], 5, true)
+		await get_tree().create_timer(0.3).timeout
+	else:
+		world = load("res://scenes/lumberjack_test.tscn").instantiate()
+		if st == "big":
+			world.opening_mode = false
+		add_child(world)
+		await get_tree().create_timer(0.3).timeout
 	clock = get_tree().get_first_node_in_group("game_clock")
 	friend = get_tree().get_first_node_in_group("colonists")
 	player = get_tree().get_first_node_in_group("player")
@@ -341,7 +384,18 @@ func _new_world(st: String) -> void:
 func _standard_tools() -> Array:
 	return [[&"axe", 0], [&"hammer", 0], [&"shovel", 0], [&"hoe", 0], [&"sickle", 0], [&"fire_starter", 0], [&"bucket", 0], [&"seed_bag", 6], [&"pickaxe", 0]]
 
+# Where outdoor work is put "near the friend": where he stands, or, while he is underground or in a room, beside the toolbox (else the landing). Searched round a point in there, no
+# ground is ever found: each search ran out to its full 600 px, over half a second in one frame (the "slow frame near the mine" with the player down there), and the supplies piled up.
+func _supply_here() -> Vector2:
+	if not _in_interior(friend.position):
+		return friend.position
+	if box != null and is_instance_valid(box) and not _in_interior(box.global_position):
+		return box.global_position
+	return WaterMap.landing_point()
+
 func _free(near: Vector2, size: Vector2 = Vector2(70, 50)) -> Vector2:
+	if _in_interior(near):
+		near = _supply_here()
 	var spot: Vector2 = clock._c7_free_spot(near, size)
 	if spot == Vector2.INF:
 		# (a crowded map: the search finds no place within reach; something placed at INF would send the colonist there, so a wider search, else the nearest point on the map)
@@ -386,8 +440,11 @@ func _run_one(st: String, roles: Array, kind: String, star: bool = false) -> voi
 	for r in roles:
 		friend.orders.toggle_role(r)
 	_play_roles = roles if kind != "switching" else ROLES
-	if kind == "ship" or kind == "chain" or kind == "miners":
+	if kind == "ship" or kind == "chain" or kind == "miners" or kind == "fear":
 		_setup_ship()
+	_fear_kind = kind == "fear"
+	if _fear_kind:
+		_setup_fear()
 	_setup_mine(kind)
 	_setup_chain(kind, star)
 	await _setup_miners(kind)
@@ -399,7 +456,7 @@ func _run_one(st: String, roles: Array, kind: String, star: bool = false) -> voi
 	_reset_checks()
 	var start: float = clock.total_seconds()
 	# (the ship run covers three days: a ship a day)
-	var until: float = start + minutes * 60.0 * (3.0 if kind == "ship" else (2.0 if kind == "chain" else 1.0))
+	var until: float = start + minutes * 60.0 * (3.0 if kind == "ship" else (3.0 if kind == "fear" else (2.0 if kind == "chain" else 1.0)))
 	_note("run %d: %s on the %s start, roles %s" % [_runs, scenario_name, st, str(roles)])
 	_t_run = 0.0
 	var next_supply: float = 0.0
@@ -443,6 +500,8 @@ func _run_one(st: String, roles: Array, kind: String, star: bool = false) -> voi
 	if kind == "mine" and _mine != null and is_instance_valid(_mine):
 		_note("mine run (the dark): %d dig(s) made with no torch at all, %d refused for light; %d selection click test(s), %d failed" % [_mine_dark_digs, _mine_dark_refused, _sel_tests, _sel_fail])
 		_note("mine run: %d visit(s) underground, %d cell(s) dug, %d torch(es) built, %d torch(es) taken off and %d moved, %d night(s) slept, %d ore left in the rock of %d, %d ore items in the world, the player %s" % [_mine_visits, _mine.dug_total, _mine_torches, _mine_torch_takes, _mine_torches_moved, _mine_sleeps, _mine.ore_total(), _mine_ore_base, _count_ore(), "underground" if player.inside_building is MineEntrance else "outside"])
+	if kind == "fear":
+		_note("fear run: %s; %d colonist(s) now, %d still frightened" % [str(_fear_stat), colony.colonists.size(), colony.colonists.filter(func(c) -> bool: return is_instance_valid(c) and c.fear.active).size()])
 	if kind == "chain":
 		_note("chain run (%s): %s; %d clay dug in all, %d clay in the world, %d charcoal, %d blooms, %d iron ingots; the player slept %d time(s)" % ["star_mining unlocked" if Unlocks.is_unlocked("star_mining") else "star_mining locked", str(_ch_stat), ClayDeposit.clay_dug_total, ItemLedger.in_world(get_tree(), &"clay"), ItemLedger.in_world(get_tree(), &"charcoal"), ItemLedger.in_world(get_tree(), &"bloom"), _count_ingots(), _ch_stat.get("sleeps", 0)])
 	_note("run %d done: %.0f game seconds in %.0f real seconds" % [_runs, clock.total_seconds() - start, (Time.get_ticks_msec() - real0) / 1000.0])
@@ -465,6 +524,8 @@ func _event_gap(kind: String) -> float:
 			return rng.randf_range(7.0, 15.0)
 		"miners":
 			return rng.randf_range(10.0, 24.0)
+		"fear":
+			return rng.randf_range(4.0, 9.0)
 	return 9999.0
 
 func _finish() -> void:
@@ -533,6 +594,7 @@ func _reset_checks() -> void:
 	_entering_since = -1.0
 	_hunger_zero_since = -1.0
 	_rest_zero_since = -1.0
+	_wind_from = Vector2.INF
 	_overlay_bad = 0
 	_anim_bad = 0
 	_status_bad = 0
@@ -581,6 +643,10 @@ func _count_items() -> Dictionary:
 				out[e["kind"]] += int(e.get("count", 1))
 	for crate in get_tree().get_nodes_in_group("crates"):
 		out[&"seed_bag"] += crate.bags.size()
+		# (the starting crate also keeps buckets and dough boards)
+		for kind_in_crate in [&"bucket", &"dough_board"]:
+			if out.has(kind_in_crate):
+				out[kind_in_crate] += crate.count_of(kind_in_crate)
 	for c in colony.colonists:
 		if is_instance_valid(c) and out.has(c.order_ai.tools.held):
 			out[c.order_ai.tools.held] += 1
@@ -606,6 +672,15 @@ func _loose_ids() -> Dictionary:
 
 func _in_interior(p: Vector2) -> bool:
 	return p.x >= 2000.0
+
+# The scripted player put beside the friend, only where he could really be: with the friend down the mine or indoors that spot is in a room's coordinates, and a player put there
+# without going in counts as outdoors, far past the shore (the camera cannot follow him, and the free settlers walk off after him into the ocean). Else he stays where he is.
+func _beside_friend(offset: Vector2) -> void:
+	var at: Vector2 = friend.position + offset
+	var inside: bool = player.inside_building != null
+	if player.transitioning or _in_interior(at) != inside or (not inside and WaterMap.is_ocean(WaterMap.tile_of(at))):
+		return
+	player.position = at
 
 func _asleep_or_hidden_ok() -> bool:
 	return friend.state in [friend.State.INSIDE, friend.State.ON_BED, friend.State.ENTERING, friend.State.SLEEPING_OUTSIDE]
@@ -635,6 +710,8 @@ func _check_window_and_frames() -> void:
 func _check_frame(delta: float) -> void:
 	_check_window_and_frames()
 	_check_idle_notice(delta)
+	if _fear_kind:
+		_check_bubbles()
 	_check_progress_resets()
 	if friend == null or not is_instance_valid(friend) or friend.dead:
 		return
@@ -685,6 +762,8 @@ func _check_second() -> void:
 	_check_light()
 	_check_chain()
 	_check_clay()
+	if _fear_kind:
+		_check_fear()
 	var ai = friend.order_ai
 	var t_now: float = Time.get_ticks_msec() / 1000.0
 	# --- stuck
@@ -715,7 +794,9 @@ func _check_second() -> void:
 			flag("items", "item in the water", "a %s lies in the water at (%d, %d)" % [loose[id]["kind"], lp.x, lp.y])
 		if not _loose_ids_prev.has(id) and not _supplied_ids.has(id):
 			var d: float = (loose[id]["pos"] as Vector2).distance_to(friend.position)
-			if d < 120.0 and friend.order_ai.tools.held == &"":
+			# (a tool set down to take up a heavy load is meant to lie there)
+			var lying: Object = instance_from_id(id)
+			if d < 120.0 and friend.order_ai.tools.held == &"" and not (lying != null and lying.has_meta(&"set_down_by")):
 				flag("items", "dropped:" + str(loose[id]["kind"]), "a %s now lies on the ground at (%d, %d), %d px from him, and he holds nothing: dropped or left behind" % [loose[id]["kind"], loose[id]["pos"].x, loose[id]["pos"].y, d])
 	_loose_ids_prev = loose
 	if ai.hands.count() > 1 or (ai.tools.held != &"" and not ai.carrying.is_empty()):
@@ -910,7 +991,8 @@ func _check_jobs(ai) -> void:
 	# idle with work available
 	var idle_ok: bool = friend.state in [friend.State.IDLE, friend.State.WALKING, friend.State.ORDERED, friend.State.FOLLOWING]
 	var msg_fresh: bool = ai.fail_text != "" and Time.get_ticks_msec() / 1000.0 < ai.fail_until
-	if idle_ok and job == null and friend.orders.stance == friend.Orders.Stance.FREE and not friend.orders.roles.is_empty() and not _asleep_or_hidden_ok() and friend.hunger.value > 40.0 and friend.rest.value > 25.0 and clock.is_daytime():
+	# (a Frightened one is meant to idle)
+	if idle_ok and job == null and not friend.fear.active and friend.orders.stance == friend.Orders.Stance.FREE and not friend.orders.roles.is_empty() and not _asleep_or_hidden_ok() and friend.hunger.value > 40.0 and friend.rest.value > 25.0 and clock.is_daytime():
 		var avail: String = _work_available()
 		if avail != "" and not msg_fresh and ai.carrying.is_empty() and ai.tools.held == &"":
 			_idle_for += 1.0
@@ -1041,12 +1123,18 @@ func _check_needs() -> void:
 			_rest_zero_since = _t_run
 		# (Starving, food comes before bed, and a meal he set out for is finished even when his energy ran out meanwhile: eating is allowed for 90 s.)
 		var eating: bool = friend.state in [s.TO_BUSH, s.EATING, s.TO_CRATE, s.EATING_CRATE] and _t_run - _rest_zero_since <= 90.0
-		# (a Miner who is leaving the mine is winding down, as the sleepy one is: the same 75 s)
-		var leaving_mine: bool = friend.order_ai.mine_needs and _t_run - _rest_zero_since <= 75.0
-		if _t_run - _rest_zero_since > 12.0 and not eating and not leaving_mine and not _asleep_or_hidden_ok() and friend.state != s.TO_BED and friend.state != s.RETURNING and friend.state != s.TO_SLEEP_SPOT:
+		# (winding down - leaving the mine, or sleepy with a thing to put away - may take its 75 s, but only while he is getting somewhere: at energy 0 he walks at a fifth of his speed and
+		# the toolbox can be half the island away. Standing, or going to and fro on one spot, is the problem.)
+		if _wind_from == Vector2.INF or _t_run - _wind_from_at >= 6.0:
+			_wind_moving = _wind_from == Vector2.INF or friend.position.distance_to(_wind_from) > 20.0
+			_wind_from = friend.position
+			_wind_from_at = _t_run
+		var winding_down: bool = (friend.order_ai.mine_needs or friend.order_ai.sleepy) and _wind_moving and _t_run - _rest_zero_since <= 75.0
+		if _t_run - _rest_zero_since > 12.0 and not eating and not winding_down and not _asleep_or_hidden_ok() and friend.state != s.TO_BED and friend.state != s.RETURNING and friend.state != s.TO_SLEEP_SPOT:
 			flag("needs", "rest zero", "energy is 0 for %d s and he is not sleeping or on his way to bed (sleepy wind-down %s, %d s into it; job '%s', held '%s')" % [int(_t_run - _rest_zero_since), friend.order_ai.sleepy, int(friend.order_ai._sleepy_time), friend.order_ai.work_job.describe() if friend.order_ai.work_job != null else "-", friend.order_ai.tools.held])
 	else:
 		_rest_zero_since = -1.0
+		_wind_from = Vector2.INF
 
 # The placement rule at the edge of the map (once per world): the spot in front of a new building is a cell inside the map, else red with 'Too close to the edge.'.
 func _check_edge_rule() -> void:
@@ -1158,7 +1246,7 @@ func _plots() -> Node2D:
 func _supply() -> void:
 	var tree: SceneTree = get_tree()
 	var Logistics = load("res://scripts/logistics.gd")
-	var here: Vector2 = friend.position
+	var here: Vector2 = _supply_here()
 	_bb_forge_supply()
 	await _bb_stone_supply()
 	if _morning_at > 0.0 and _t_run >= _morning_at:
@@ -1209,7 +1297,7 @@ func _supply_field() -> void:
 	if m.farm_cells.is_empty():
 		# the fresh start has no field: a small one beside the cabin
 		for r in range(40, 220, 20):
-			var origin: Vector2i = m.cell_of(friend.position + Vector2(r, r * 0.4))
+			var origin: Vector2i = m.cell_of(_supply_here() + Vector2(r, r * 0.4))
 			var ok: bool = true
 			for dx in 3:
 				for dy in 2:
@@ -1264,7 +1352,7 @@ func _script_player(kind: String, delta: float) -> void:
 	if _player_t < 1.5:
 		return
 	_player_t = 0.0
-	player.position = friend.position + Vector2(18, 4)
+	_beside_friend(Vector2(18, 4))
 	var WorkActions = load("res://scripts/work_actions.gd")
 	match rng.randi() % 3:
 		0:
@@ -1318,6 +1406,8 @@ func _drive(kind: String) -> void:
 			await _event_ship()
 		"miners":
 			await _event_miners()
+		"fear":
+			await _event_fear()
 
 func _event_needs() -> void:
 	var which: int = rng.randi() % 5
@@ -1333,7 +1423,7 @@ func _event_needs() -> void:
 			_morning_at = _t_run + 70.0
 		3:
 			if player.state != player.State.SLEEPING:
-				player.position = friend.position + Vector2(25, 10)
+				_beside_friend(Vector2(25, 10))
 				player.rest.value = 25.0
 				player._begin_sleep(clock.sleep_rate_outdoors(), "bugbash: the player sleeps")
 		4:
@@ -1347,7 +1437,7 @@ func _event_interruption() -> void:
 	match rng.randi() % 9:
 		0:
 			# the Orders panel opens and closes; Esc must close it (and not open the pause menu)
-			player.position = friend.position + Vector2(20, 4)
+			_beside_friend(Vector2(20, 4))
 			if friend.orders_panel != null and not friend.orders_panel.is_open and friend.talk_block_reason() == "":
 				_panel_hold = true
 				friend.orders_panel.open_for(player)
@@ -1659,7 +1749,7 @@ func _event_ship() -> void:
 				if int(ship.state) == ShipManager.State.AWAY:
 					_bb_set_time(clock.day, 0.76)
 					ship.next_arrival = clock.total_seconds() + rng.randf_range(30.0, 90.0)
-				player.position = friend.position + Vector2(25, 10)
+				_beside_friend(Vector2(25, 10))
 				player.rest.value = 15.0
 				player._begin_sleep(clock.sleep_rate_outdoors(), "bugbash: the player sleeps")
 				_sleeps_started += 1
@@ -1690,7 +1780,8 @@ func _check_camera() -> void:
 	var off: Vector2 = player.global_position - centre
 	if absf(off.x) >= view.x * 0.5 or absf(off.y) >= view.y * 0.5:
 		flag("ui", "camera off the player", "the camera looks at %s but the player is at %s (inside a building: %s, limits L%d R%d)" % [str(centre.round()), str(player.global_position.round()), player.inside_building != null, cam.limit_left, cam.limit_right])
-	elif centre.distance_to(cam.global_position) > 2.0:
+	# (scenario 12 runs in a 480 x 270 window, where the map's edge clamps the camera outdoors as it should)
+	elif centre.distance_to(cam.global_position) > 2.0 and not (_fear_kind and player.inside_building == null):
 		flag("ui", "camera clamped", "the camera wants %s but a limit holds it at %s (player at %s, inside: %s)" % [str(cam.global_position.round()), str(centre.round()), str(player.global_position.round()), player.inside_building != null])
 
 func _sleep_fade_running() -> bool:
@@ -1903,7 +1994,7 @@ func _bb_connect(f: Node2D) -> void:
 func _bb_forge_supply() -> void:
 	var smith_on: bool = _play_roles.has(&"smith")
 	if smith_on and not (kit.has("forge") and is_instance_valid(kit["forge"])):
-		_bb_forge(friend.position + Vector2(70, 40))
+		_bb_forge(_supply_here() + Vector2(70, 40))
 	var forge = kit.get("forge")
 	if smith_on and forge != null and is_instance_valid(forge):
 		var Items = load("res://scripts/items.gd")
@@ -2085,7 +2176,7 @@ func _bb_stone_supply() -> void:
 		return
 	var tree: SceneTree = get_tree()
 	var Items = load("res://scripts/items.gd")
-	var here: Vector2 = friend.position
+	var here: Vector2 = _supply_here()
 	var open_forge_bp: bool = false
 	for b in tree.get_nodes_in_group("buildings"):
 		if b.building_type != null and b.building_type.type_name == "Forge" and b.state != b.State.BUILT:
@@ -2221,6 +2312,9 @@ func _ashore_spot() -> Vector2:
 	var sm = colony.ship
 	if sm.gangplank != null and sm.gangplank.walkable:
 		return sm.board_point()
+	# (a landing the player chose has no boardwalk: people are put down on the beach at the landing)
+	if WaterMap.dock_plan.is_empty():
+		return sm.land_point()
 	return Vector2(sm.board_point().x, float(WaterMap.dock_plan["tip_edge"]) - float(WaterMap.dock_plan["dir"]) * 8.0)
 
 # --- Names against ids, blueprint types against what they list ---------------------------------------------------------------------------------
@@ -2486,7 +2580,7 @@ func _script_mine(delta: float) -> void:
 			_mine_t -= delta
 			if _mine_t <= 0.0 and player.state == player.State.FREE and player.inside_building == null:
 				_bb_set_time(clock.day, 0.76)
-				player.position = friend.position + Vector2(25, 10)
+				_beside_friend(Vector2(25, 10))
 				player.rest.value = 15.0
 				player._begin_sleep(clock.sleep_rate_outdoors(), "bugbash: the player sleeps")
 				_sleeps_started += 1
@@ -2829,8 +2923,10 @@ func _check_lost_in_mine() -> void:
 		flag("stuck", "lost in the mine", "the player at cell %s underground has no visible way back: the next cell towards the entrance %s is not seen (memory %.2f, daylight %.2f, %d torches)" % [str(_mine.cell_of(player.global_position)), str(_mine.cell_of(path[1])) if path.size() >= 2 else "-", _mine.memory_brightness, _mine.daylight_now(), get_tree().get_nodes_in_group("torches").size()])
 
 var _frozen_t: Dictionary = {}
+var _frozen_busy_t: Dictionary = {}
 
-# Every frame, for every colonist: the idle notice holds him still only while he is idle and free; never more than 15 s in a row, never with a job or another state.
+# Every frame, for every colonist: the idle notice holds him still only while he is idle and free; never more than 15 s in a row, never for more than 1 s with a job or another state.
+# Time while the game is stopped (a letter being read) does not count: he cannot let go until it runs again.
 func _check_idle_notice(delta: float) -> void:
 	for c in colony.colonists:
 		if not is_instance_valid(c):
@@ -2838,11 +2934,19 @@ func _check_idle_notice(delta: float) -> void:
 		var id: int = c.get_instance_id()
 		if not c.idle_frozen or c.hover_held():
 			_frozen_t.erase(id)
+			_frozen_busy_t.erase(id)
+			continue
+		if get_tree().paused:
 			continue
 		_frozen_t[id] = float(_frozen_t.get(id, 0.0)) + delta
 		var busy: bool = (c.state != c.State.IDLE and not (c.state == c.State.ORDERED and c.waiting_for_work())) or c.work_claim != null or not c.order_ai.hands.is_empty() or c.orders.stance != 0
-		if busy and float(_frozen_t[id]) > 1.0:
-			flag("jobs", "frozen while busy", "%s is held still by the idle notice for %.1f s but has something to do (state %s, stance %s, work %s)" % [c.display_name, float(_frozen_t[id]), str(c.State.keys()[c.state]), str(c.orders.stance), str(c.work_claim)])
+		# (something given to him from outside his own frame shows for one frame before the notice lets him go: only held AND busy for a second is a fault)
+		if busy:
+			_frozen_busy_t[id] = float(_frozen_busy_t.get(id, 0.0)) + delta
+		else:
+			_frozen_busy_t.erase(id)
+		if float(_frozen_busy_t.get(id, 0.0)) > 1.0:
+			flag("jobs", "frozen while busy", "%s is held still by the idle notice for %.1f s with something to do (state %s, stance %s, work %s)" % [c.display_name, float(_frozen_busy_t[id]), str(c.State.keys()[c.state]), str(c.orders.stance), str(c.work_claim)])
 		if float(_frozen_t[id]) > 15.0:
 			flag("stuck", "frozen too long", "%s has been held still by the idle notice for %.0f s (the hold is %.0f s)" % [c.display_name, float(_frozen_t[id]), c.idle_hold_time])
 
@@ -3115,7 +3219,7 @@ func _script_chain(delta: float) -> void:
 		_chain_lend(&"shovel", false)
 		_chain_lend(&"fire_starter", false)
 		_bb_set_time(clock.day, 0.76)
-		player.position = friend.position + Vector2(25.0, 10.0)
+		_beside_friend(Vector2(25.0, 10.0))
 		player.rest.value = 15.0
 		player._begin_sleep(clock.sleep_rate_outdoors(), "bugbash: the player sleeps")
 		_sleeps_started += 1
@@ -4033,3 +4137,209 @@ func _check_miners() -> void:
 			_mn_events["torch_off"] = int(_mn_events.get("torch_off", 0)) + 1
 	else:
 		_mn_events["torch_off"] = 0
+
+# --- Scenario 12: the first day's fear (colonist_fear.gd) ---------------------------------------------------------------------------------------------------
+
+var _fear_kind: bool = false
+var _fear_stat: Dictionary = {}
+var _fear_still: float = 0.0
+var _fear_player_at: Vector2 = Vector2.INF
+var _fear_on_door: Dictionary = {}
+# Per Frightened one who is far from a standing player: the distance when the watch began and how long it has gone on.
+var _fear_far: Dictionary = {}
+var _fear_seen_roles: Dictionary = {}
+var _fear_out_at: float = -1.0
+
+func _setup_fear() -> void:
+	_fear_stat = {"orders refused": 0, "marks": 0, "visits": 0, "sleeps": 0, "calmed by key": 0, "lines": 0, "letters": 0}
+	_fear_still = 0.0
+	_fear_player_at = Vector2.INF
+	_fear_on_door = {}
+	_fear_seen_roles = {}
+	_fear_out_at = -1.0
+	_fear_far = {}
+	# (headless, the window is tiny: the bubble checks want the game's own 480 x 270)
+	if DisplayServer.get_name() == "headless":
+		get_window().size = Vector2i(480, 270)
+	# (the fixed start has no 'Get off': the friend is frightened here as if he had just stepped ashore)
+	if not friend.fear.active:
+		friend.fear.start()
+
+func _fear_people() -> Array:
+	return colony.colonists.filter(func(c) -> bool: return is_instance_valid(c) and not c.dead and c.fear.active)
+
+func _check_fear() -> void:
+	var tree: SceneTree = get_tree()
+	var out: bool = player.inside_building == null and player.visible
+	if _fear_player_at != Vector2.INF and player.position.distance_to(_fear_player_at) < 4.0 and out and player.state == player.State.FREE:
+		_fear_still += 1.0
+	else:
+		_fear_still = 0.0
+	_fear_player_at = player.position
+	var bm: Node = tree.get_first_node_in_group("build_mode")
+	for c in _fear_people():
+		var ai = c.order_ai
+		if not _fear_seen_roles.has(c):
+			_fear_seen_roles[c] = c.orders.roles.duplicate()
+		if ai.work_job != null or ai.assist_cook != null or ai.tools.held != &"" or not ai.carrying.is_empty() or ai.dragger.is_dragging() or c.work_claim != null:
+			flag("jobs", "scared works", "%s is Frightened but works (job '%s', tool '%s', carrying %s)" % [c.display_name, ai.work_job.describe() if ai.work_job != null else "-", ai.tools.held, str(ai.carrying)])
+		for g in ["trees", "buildings", "pit_saws"]:
+			for n in tree.get_nodes_in_group(g):
+				if "claimed_by" in n and n.claimed_by == c:
+					flag("claims", "scared claim", "%s is Frightened and holds a claim on a %s" % [c.display_name, g])
+		if c.orders.stance != c.Orders.Stance.FREE or not c.orders.tasks.is_empty() or c.orders.roles != _fear_seen_roles[c]:
+			flag("ui", "scared orders", "%s is Frightened but his orders changed (stance %d, roles %s, %d tasks)" % [c.display_name, c.orders.stance, str(c.orders.roles), c.orders.tasks.size()])
+		if c.fear.remaining() > clock.day_length * ColonistFear.FEAR_DURATION_DAYS + 1.0:
+			flag("needs", "scared too long", "%s has %.0f clock-seconds of fear left, more than the whole of it" % [c.display_name, c.fear.remaining()])
+		var up: bool = c.state == c.State.ORDERED and c.visible and not ai.sleepy and not ai.boarding and not ai.mine_needs and not c.idle_frozen
+		# (far from a player who stands still, and not coming nearer: twenty seconds with less than two cells gained)
+		var away: float = c.position.distance_to(player.position)
+		if up and _fear_still >= 5.0 and not _in_interior(c.position) and away > 5.0 * 32.0 and not c.wants_ship():
+			var watch: Dictionary = _fear_far.get(c, {"d": away, "for": 0.0})
+			watch["for"] += 1.0
+			if watch["d"] - away >= 64.0:
+				watch = {"d": away, "for": 0.0}
+			elif watch["for"] >= 20.0:
+				flag("stuck", "scared left behind", "%s is Frightened, %d px from the player (who stands still) and not coming nearer for %d s, at %s (status '%s')" % [c.display_name, int(away), int(watch["for"]), str(c.position.round()), ai.status])
+				watch = {"d": away, "for": 0.0}
+			_fear_far[c] = watch
+		else:
+			_fear_far.erase(c)
+		var door_now: bool = up and c.waypoints.is_empty() and not _in_interior(c.position) and bm != null and bm.door_points().any(func(d) -> bool: return bm.door_strip(d).has_point(c.position))
+		_fear_on_door[c] = (int(_fear_on_door.get(c, 0)) + 1) if door_now else 0
+		if int(_fear_on_door[c]) >= 6:
+			flag("stuck", "scared on a door", "%s stands on a doorstep at %s (status '%s', player %s)" % [c.display_name, str(c.position.round()), ai.status, "indoors" if player.inside_building != null else "outdoors"])
+	for c in colony.colonists:
+		if is_instance_valid(c) and not c.fear.active:
+			_fear_seen_roles.erase(c)
+	_fear_stat["lines"] = 0
+	for c in colony.colonists:
+		if is_instance_valid(c):
+			_fear_stat["lines"] += c.fear.lines_said
+
+func _check_bubbles() -> void:
+	if colony == null or colony.bubbles == null:
+		return
+	var shown: Array = colony.bubbles.bubbles.filter(func(b) -> bool: return is_instance_valid(b) and b.visible)
+	var speakers: Array = []
+	for b in colony.bubbles.bubbles:
+		if speakers.has(b.who):
+			flag("ui", "two bubbles", "%s has two speech bubbles" % b.who.display_name)
+		speakers.append(b.who)
+	if Ui.reading_letter and colony.bubbles.shown() and not shown.is_empty() and get_tree().paused:
+		_fear_letter_frames += 1
+		if _fear_letter_frames > 2:
+			flag("ui", "bubble over letter", "a speech bubble is shown while a letter is open")
+	else:
+		_fear_letter_frames = 0
+	var screen := Rect2(Vector2.ZERO, Ui.screen_size())
+	for i in shown.size():
+		var a: Rect2 = Rect2(shown[i].position, shown[i].size)
+		if not screen.grow(1.0).encloses(a):
+			flag("ui", "bubble off screen", "a speech bubble lies outside the window: %s" % str(a))
+		for j in i:
+			if a.grow(-1.0).intersects(Rect2(shown[j].position, shown[j].size).grow(-1.0)):
+				flag("ui", "bubbles overlap", "two speech bubbles lie over one another: %s and %s" % [str(a), str(Rect2(shown[j].position, shown[j].size))])
+
+var _fear_letter_frames: int = 0
+
+func _event_fear() -> void:
+	var tree: SceneTree = get_tree()
+	var scared: Array = _fear_people()
+	# (out of a building again after a while)
+	if _fear_out_at >= 0.0 and _t_run >= _fear_out_at and player.inside_building != null and not player.transitioning and player.state == player.State.FREE:
+		_fear_out_at = -1.0
+		player.request_leave()
+		return
+	match rng.randi() % 8:
+		0, 1:
+			# an order of every kind to a Frightened one: refused, nothing changes
+			if scared.is_empty():
+				return
+			var c = scared[rng.randi() % scared.size()]
+			var before: Array = [c.orders.stance, c.orders.roles.duplicate(), c.orders.tasks.size(), c.leave_ordered]
+			c.set_stance(rng.randi_range(1, 3))
+			var mode: Node = tree.get_first_node_in_group("designation_mode")
+			mode.start(c, &"chop")
+			if mode.active:
+				flag("ui", "scared designation", "the designation mode started for the Frightened %s" % c.display_name)
+				mode.finish()
+			load("res://scripts/mine_jobs.gd").give_order(c, false)
+			if player.inside_building == null and not PanelClickOutside.modes_active(tree) and not get_tree().paused and c.talk_block_reason() == "":
+				c.orders_panel.open_for(player)
+				await tree.process_frame
+				await tree.process_frame
+				if c.orders_panel.is_open and c.fear.active:
+					c.orders_panel.choose(2)
+					c.orders_panel._toggle_role(&"cook")
+					c.orders_panel._start_task(&"build")
+					c.orders_panel._confirm_send_home() if false else c.orders_panel._send_home_pressed()
+					c.orders_panel._clear()
+					var enabled: Array = c.orders_panel._column.find_children("*", "Button", true, false).filter(func(b) -> bool: return not b.disabled and b.is_visible_in_tree())
+					if not enabled.is_empty():
+						flag("ui", "scared panel", "%d control(s) of a Frightened colonist's panel are enabled" % enabled.size())
+				if c.orders_panel.is_open:
+					c.orders_panel.close()
+			if is_instance_valid(c) and c.fear.active and before != [c.orders.stance, c.orders.roles, c.orders.tasks.size(), c.leave_ordered]:
+				flag("jobs", "scared ordered", "an order stuck to the Frightened %s" % c.display_name)
+			_fear_stat["orders refused"] += 1
+		2:
+			# marks for "Anyone" and for a calm one: the Frightened are passed over
+			var mode2: Node = tree.get_first_node_in_group("designation_mode")
+			var trees: Array = tree.get_nodes_in_group("trees").filter(func(x) -> bool: return x.is_standing())
+			if trees.is_empty() or mode2 == null:
+				return
+			var tr: Node2D = trees[rng.randi() % trees.size()]
+			var calm: Array = colony.colonists.filter(func(x) -> bool: return is_instance_valid(x) and not x.dead and not x.fear.active)
+			var who = colony.anyone if calm.is_empty() or rng.randf() < 0.6 else calm[rng.randi() % calm.size()]
+			mode2.start(who, &"chop")
+			mode2.apply_box(tr.global_position + Vector2(0, -8), tr.global_position + Vector2(0, -8), false)
+			mode2.finish()
+			_fear_stat["marks"] += 1
+		3:
+			# (an awake one: a sleeper does not get up to eat)
+			var awake: Array = scared.filter(func(x) -> bool: return not x.is_asleep())
+			if awake.is_empty():
+				return
+			var c3 = awake[rng.randi() % awake.size()]
+			c3.hunger.value = rng.randf_range(15.0, 30.0)
+			if rng.randf() < 0.5:
+				c3.rest.value = rng.randf_range(5.0, 14.0)
+		4:
+			# the player walks off: into a house, the storage or the mine, or to another place
+			if player.state != player.State.FREE or player.transitioning:
+				return
+			if player.inside_building != null:
+				player.request_leave()
+				return
+			var hosts: Array = tree.get_nodes_in_group("buildings").filter(func(b) -> bool: return b.state == b.State.BUILT and b.capacity > 0)
+			hosts.append_array(tree.get_nodes_in_group("storages"))
+			hosts.append_array(tree.get_nodes_in_group("mine_entrances"))
+			if not hosts.is_empty() and rng.randf() < 0.5:
+				var host: Node2D = hosts[rng.randi() % hosts.size()]
+				player.position = host.door_position()
+				player.request_enter(host)
+				_fear_out_at = _t_run + rng.randf_range(15.0, 40.0)
+				_fear_stat["visits"] += 1
+			else:
+				var anchor: Vector2 = scared[0].position if not scared.is_empty() and not _in_interior(scared[0].position) else friend.position
+				if not _in_interior(anchor):
+					# (well inside the map: at its edges the camera is clamped, which the camera check would report)
+					var want: Vector2 = anchor + Vector2(rng.randf_range(-180.0, 180.0), rng.randf_range(-120.0, 150.0))
+					var spot: Vector2 = _free(want.clamp(Vector2(200.0, 160.0), Vector2(440.0, 480.0)), Vector2(30, 24))
+					if not WaterMap.is_ocean(WaterMap.tile_of(spot)):
+						player.position = spot
+		5:
+			# (now and then only: a night's sleep skip takes a large part of the day of fear with it)
+			if player.state == player.State.FREE and player.inside_building == null and not player.transitioning and rng.randf() < 0.3:
+				player.rest.value = 20.0
+				player._begin_sleep(clock.sleep_rate_outdoors(), "bugbash: the player sleeps")
+				_fear_stat["sleeps"] += 1
+		6:
+			if rng.randf() < 0.12:
+				_fear_stat["calmed by key"] += colony.calm_everyone()
+			elif rng.randf() < 0.25 and colony.colonists.size() < 10:
+				colony.spawn_settler(SettlerData.random_background(rng), _ashore_spot())
+		7:
+			_fear_stat["letters"] += 1
+			await _exercise_letter_panel()

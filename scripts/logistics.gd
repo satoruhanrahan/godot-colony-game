@@ -84,22 +84,48 @@ static func plank_destination(tree: SceneTree, from: Vector2) -> Dictionary:
 		return {}
 	return {"node": store, "stop": (store.global_position + STORAGE_STOP_OFFSET).round()}
 
-# A crate that takes this kind of item and has room: {"node", "host", "door"} or {}. (Crates stand inside buildings: he goes to the door,
-# is inside a moment, and comes out.)
+# How a person gets at a crate: {"node", "host", "door", "outdoor"}, or {} when he cannot. A crate inside a building: he goes to the building's door, is inside a moment, and comes out.
+# A crate standing in the open that is open to everyone (outdoor_stock: the starting crate): he walks up to it and stays in sight ("host" null, "door" the spot in front of it).
+static func crate_access(crate) -> Dictionary:
+	if crate == null or not is_instance_valid(crate) or crate.is_queued_for_deletion():
+		return {}
+	var host = crate.host_building()
+	if host != null and is_instance_valid(host):
+		return {"node": crate, "host": host, "door": host.door_position(), "outdoor": false}
+	if crate.outdoor_stock:
+		return {"node": crate, "host": null, "door": crate.use_spot().round(), "outdoor": true}
+	return {}
+
+# A crate that takes this kind of item and has room (see crate_access), or {}. The nearest crate inside a building; only when none will take it, the nearest one in the open.
 static func item_destination(tree: SceneTree, kind: StringName, from: Vector2) -> Dictionary:
 	var best: Dictionary = {}
 	var best_d: float = INF
 	for crate in tree.get_nodes_in_group("crates"):
 		if not crate.accepts(kind) or crate.is_full():
 			continue
-		var host = crate.host_building()
-		if host == null or not is_instance_valid(host):
+		var access: Dictionary = crate_access(crate)
+		if access.is_empty():
 			continue
-		var door: Vector2 = host.door_position()
-		var d: float = from.distance_squared_to(door)
+		var d: float = from.distance_squared_to(access["door"]) + (1.0e12 if access["outdoor"] else 0.0)
 		if d < best_d:
 			best_d = d
-			best = {"node": crate, "host": host, "door": door}
+			best = access
+	return best
+
+# The nearest crate that has one of this kind to give (see crate_access), or {}.
+static func crate_source(tree: SceneTree, kind: StringName, from: Vector2) -> Dictionary:
+	var best: Dictionary = {}
+	var best_d: float = INF
+	for crate in tree.get_nodes_in_group("crates"):
+		if crate.count_of(kind) <= 0:
+			continue
+		var access: Dictionary = crate_access(crate)
+		if access.is_empty():
+			continue
+		var d: float = travel_cost(tree, from, access["door"])
+		if d < best_d:
+			best_d = d
+			best = access
 	return best
 
 # Trees whose log lies ready for anyone to take.
@@ -134,6 +160,21 @@ static func spawn_storage_log(storage: Node2D, parent: Node) -> Sprite2D:
 	stored_log.position = (storage.position + STORAGE_STOP_OFFSET + Vector2(LogDragger.LOG_LENGTH * 0.5, LogDragger.LOG_Y)).round()
 	parent.add_child(stored_log)
 	return stored_log
+
+# A log put on the ground at or near `near` (one a blueprint gives back: taken back by hand, or dropped when it is dismantled). It is a trimmed tree without its crown, so everything that takes,
+# drags, saws or hauls a felled tree's log works with it.
+static func spawn_loose_log(parent: Node, near: Vector2) -> Node2D:
+	var ground = load("res://scripts/ground_placement.gd")
+	var spot: Vector2 = ground.find_free_ground_near(parent.get_tree(), near, Vector2(32, 12))
+	if spot == Vector2.INF:
+		spot = near.round()
+	var log_tree: Node2D = (load("res://scenes/Tree.tscn") as PackedScene).instantiate()
+	# (lying: the trunk runs from the node's origin to the right, so the node stands half a log to the left of the free spot)
+	log_tree.position = spot + Vector2(-LogDragger.LOG_LENGTH * 0.5, 0.0)
+	log_tree.rotation_degrees = 90.0
+	parent.add_child(log_tree)
+	log_tree.make_loose_log()
+	return log_tree
 
 # Everything that can be built lives in one of these groups and answers the same questions (is_blueprint(), is_finished(), planks_needed(),
 # material_missing(), needs_digging() ... see Building and PitSaw): a new kind of buildable only has to do the same, nothing here is special-cased.

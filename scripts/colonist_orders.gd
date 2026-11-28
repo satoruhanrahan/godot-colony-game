@@ -51,10 +51,11 @@ const ROLE_DESCRIPTIONS: Dictionary = {
 #   {"type": &"haul", "zone": Rect2, "done": 0}               {"type": &"build", "blueprints": [blueprint nodes], "done": 0}
 #   {"type": &"quarry", "boulders": [boulder nodes], "done": 0}   (the QUARRYMAN task: any colonist can have it, "Anyone" too; it is not a role)
 #   {"type": &"dig", "done": 0}                                  (the DIG ORDER: any colonist can have it, "Anyone" too; the cells are the mine's marks, not in the task; it ends when no mark is left)
+# ("mine" is a designation that places ONE blueprint - the mine entrance site on a rocky mound, mine_site.gd - and adds it to this colonist's "build" task: it has no task of its own.)
 # ("farm" is a designation too, but its zones belong to the field, not to one colonist: they live in the PlotManager, see plot_manager.gd. The dig MARKS are cells of the mine and
 # belong to the mine, MineInterior.marks; the Miner role digs them by himself, and the dig order sends any other colonist to dig them.)
-const TASK_TYPES: Array[StringName] = [&"chop", &"saw", &"haul", &"build", &"quarry", &"farm", &"dig"]
-const TASK_NAMES: Dictionary = {&"chop": "Chop these trees", &"saw": "Saw logs into planks", &"haul": "Haul to storage", &"build": "Build these", &"quarry": "Quarry these boulders", &"farm": "Farm zone", &"dig": "Dig these cells"}
+const TASK_TYPES: Array[StringName] = [&"chop", &"saw", &"haul", &"build", &"quarry", &"farm", &"dig", &"mine"]
+const TASK_NAMES: Dictionary = {&"chop": "Chop these trees", &"saw": "Saw logs into planks", &"haul": "Haul to storage", &"build": "Build these", &"quarry": "Quarry these boulders", &"farm": "Farm zone", &"dig": "Dig these cells", &"mine": "Dig mine entrance"}
 
 var stance: Stance = Stance.FREE
 var post: Vector2 = Vector2.INF

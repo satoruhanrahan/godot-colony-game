@@ -28,6 +28,7 @@
 [ext_resource type="Resource" path="res://assets/grinding_stone_type.tres" id="51_grindingstone"]
 [ext_resource type="Resource" path="res://assets/campfire_type.tres" id="52_campfire"]
 [ext_resource type="Resource" path="res://assets/torch_type.tres" id="99_torchtype"]
+[ext_resource type="Resource" path="res://assets/pier_type.tres" id="102_piertype"]
 [ext_resource type="Resource" path="res://assets/charcoal_burn_type.tres" id="100_burntype"]
 [ext_resource type="Resource" path="res://assets/bloomery_type.tres" id="101_bloomerytype"]
 [ext_resource type="Resource" path="res://assets/table_type.tres" id="53_board"]
@@ -199,7 +200,7 @@ position = Vector2(192, 144)
 
 [node name="BuildMode" type="Node2D" parent="."]
 script = ExtResource("29_buildmode")
-building_types = Array[ExtResource("30_btypescript")]([ExtResource("31_housetype"), ExtResource("35_pittype"), ExtResource("36_storagetype"), ExtResource("37_sawmilltype"), ExtResource("49_woodenbed"), ExtResource("50_cratetype"), ExtResource("51_grindingstone"), ExtResource("52_campfire"), ExtResource("53_board"), ExtResource("54_forge"), ExtResource("99_torchtype"), ExtResource("100_burntype"), ExtResource("101_bloomerytype")])
+building_types = Array[ExtResource("30_btypescript")]([ExtResource("31_housetype"), ExtResource("35_pittype"), ExtResource("36_storagetype"), ExtResource("37_sawmilltype"), ExtResource("49_woodenbed"), ExtResource("50_cratetype"), ExtResource("51_grindingstone"), ExtResource("52_campfire"), ExtResource("53_board"), ExtResource("54_forge"), ExtResource("99_torchtype"), ExtResource("100_burntype"), ExtResource("101_bloomerytype"), ExtResource("102_piertype")])
 
 [node name="Ghost" type="Sprite2D" parent="BuildMode"]
 visible = false

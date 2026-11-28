@@ -40,6 +40,8 @@ var walk_timeout: float = 25.0
 
 var crate = null
 var crate_building = null
+# The crate of this trip stands in the open (no building to go into: he stays in sight beside it).
+var crate_outdoor: bool = false
 var bush = null
 var in_room: bool = false
 # Walking from the door to the crate inside the room (only while the player is in that room).
@@ -74,9 +76,9 @@ func active() -> bool:
 func crate_active() -> bool:
 	return phase == Phase.TO_CRATE or phase == Phase.IN_CRATE
 
-# Inside a building, at a crate (not in the world).
+# Inside a building, at a crate (not in the world). A crate in the open is not "inside".
 func inside() -> bool:
-	return phase == Phase.IN_CRATE
+	return phase == Phase.IN_CRATE and not crate_outdoor
 
 func _set_phase(value: Phase) -> void:
 	phase = value
@@ -272,13 +274,16 @@ func _find_crate_with(kind: StringName):
 		if candidate.count_of(kind) <= 0 or _crate_avoid.has(candidate) or candidate.is_queued_for_deletion() or _taken_by_other(candidate):
 			continue
 		var host = candidate.host_building()
-		if not _host_ok(host):
-			continue
 		var key: float = 0.0
-		if not (phase == Phase.IN_CRATE and crate_building == host):
-			key = _path_length(host.door_position())
-		# (Inside a room, the nearer crate wins.)
-		key += candidate.global_position.distance_to(host.get_interior().door_world()) * 0.01
+		if host == null and candidate.outdoor_stock:
+			key = _path_length(candidate.use_spot())
+		else:
+			if not _host_ok(host):
+				continue
+			if not (phase == Phase.IN_CRATE and crate_building == host):
+				key = _path_length(host.door_position())
+			# (Inside a room, the nearer crate wins.)
+			key += candidate.global_position.distance_to(host.get_interior().door_world()) * 0.01
 		if key < best_key:
 			best_key = key
 			best = candidate
@@ -287,12 +292,13 @@ func _find_crate_with(kind: StringName):
 func _go_to_crate(target) -> void:
 	crate = target
 	crate_building = target.host_building()
-	_trip_door = crate_building.door_position()
+	crate_outdoor = crate_building == null
+	_trip_door = target.use_spot() if crate_outdoor else crate_building.door_position()
 	_walk_to(_trip_door)
 	_set_phase(Phase.TO_CRATE)
 
 func _crate_ok() -> bool:
-	return crate != null and is_instance_valid(crate) and not crate.is_queued_for_deletion() and _host_ok(crate_building)
+	return crate != null and is_instance_valid(crate) and not crate.is_queued_for_deletion() and (crate.outdoor_stock if crate_outdoor else _host_ok(crate_building))
 
 func _release_crate() -> void:
 	if crate != null and is_instance_valid(crate):
@@ -300,6 +306,12 @@ func _release_crate() -> void:
 
 # He has reached the door: in he goes (to the nearest crate there with berries that nobody is taking from).
 func _enter_building() -> void:
+	if crate_outdoor:
+		waypoints.clear()
+		_set_phase(Phase.IN_CRATE)
+		who.stop()
+		_begin_taking()
+		return
 	var host = crate_building
 	var pick = null
 	var best: float = INF
@@ -396,7 +408,7 @@ func _next_crate() -> void:
 	var found = _find_crate()
 	if found == null:
 		_finish()
-	elif found.host_building() == crate_building:
+	elif not crate_outdoor and found.host_building() == crate_building:
 		crate = found
 		if in_room:
 			_walk_to(found.use_spot())
@@ -410,6 +422,14 @@ func _next_crate() -> void:
 # Out of the door: visible at it again (the claim is let go, and the room forgets him).
 func _leave_building() -> void:
 	_release_crate()
+	if crate_outdoor:
+		who.play("idle")
+		_walking_in_room = false
+		waypoints.clear()
+		crate = null
+		crate_building = null
+		crate_outdoor = false
+		return
 	var host = crate_building
 	if host != null and is_instance_valid(host) and host.get("interior") != null and is_instance_valid(host.interior):
 		host.interior.shown.erase(who)

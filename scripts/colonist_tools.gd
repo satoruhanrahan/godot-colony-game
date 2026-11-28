@@ -87,12 +87,23 @@ func _loose(kind: StringName, mode: StringName = &"best") -> Array:
 				continue
 		elif not ToolWear.usable(kind, n_dur):
 			continue
-		if n.global_position.distance_to(c.position) <= near:
+		# (one he set down himself to take up a load is his to find again, however far he has gone)
+		var mine: bool = n.has_meta(&"set_down_by") and n.get_meta(&"set_down_by") == c
+		if mine or n.global_position.distance_to(c.position) <= near:
 			out.append(n)
 	return out
 
 # {"type": "box" / "loose" / "none", "node"} for the nearest place this tool can be had now.
 func source_for(kind: StringName, mode: StringName = &"best") -> Dictionary:
+	# the one HE set down to pick something up, while it lies within reach of a fetch: he takes that back before any other (else a spare from the toolbox would leave his lying about)
+	var own: Node2D = null
+	var own_d: float = cfg().tool_fetch_radius_px * cfg().tool_fetch_radius_px
+	for n in _loose(kind, mode):
+		if n.has_meta(&"set_down_by") and n.get_meta(&"set_down_by") == c and c.position.distance_squared_to(n.global_position) <= own_d:
+			own_d = c.position.distance_squared_to(n.global_position)
+			own = n
+	if own != null:
+		return {"type": "loose", "node": own}
 	var best: Node2D = null
 	var best_d: float = INF
 	for box in _boxes():
@@ -116,7 +127,15 @@ func source_for(kind: StringName, mode: StringName = &"best") -> Dictionary:
 			nearest = n
 	if nearest != null:
 		return {"type": "loose", "node": nearest}
+	# (kept in a crate in the open: the starting crate)
+	if CRATE_TOOLS.has(kind):
+		for crate in c.get_tree().get_nodes_in_group("crates"):
+			if crate.outdoor_stock and crate.count_of(kind) > 0 and (crate.claimed_by == null or not is_instance_valid(crate.claimed_by) or crate.claimed_by == c):
+				return {"type": "crate", "node": crate}
 	return {"type": "none", "node": null}
+
+# What a colonist fetches from the open-air crate when no toolbox and nothing lying about has one.
+const CRATE_TOOLS: Array[StringName] = [&"bucket", &"seed_bag"]
 
 # Why there is none: "No axe available." / "The axe is in your hands." / "The toolbox is being carried."
 func why_none(kind: StringName) -> String:
@@ -195,6 +214,26 @@ func ensure(who, kind: StringName, delta: float, mode: StringName = &"best") -> 
 			return 0
 		_taking = -1.0
 		var box: Node2D = _res.get("node")
+		if _res.get("type", "") == "crate":
+			var got_it: bool = false
+			if box != null and is_instance_valid(box) and hands.is_empty() and box.count_of(kind) > 0:
+				var amount: int = 0
+				var wear: int = -1
+				if kind == &"seed_bag":
+					amount = maxi(0, box.take_bag())
+				else:
+					var taken: Dictionary = box.take_stock(kind)
+					amount = int(taken.get("state", {}).get("amount", 0))
+					wear = int(taken.get("state", {}).get("dur", -1))
+				hands.pick_up(kind, 1, true, wear)
+				hands.amount = amount
+				source_box = null
+				got_it = true
+			if box != null and is_instance_valid(box):
+				box.release_claim(c)
+			_res = {}
+			touch()
+			return 1 if got_it else 0
 		if box != null and is_instance_valid(box) and hands.is_empty() and box.take_reserved(kind, c, _res.get("mode", &"best")):
 			hands.pick_up(kind, 1, true, box.last_durability)
 			# (a seed bag keeps its seeds, a bucket its water)
@@ -217,6 +256,9 @@ func ensure(who, kind: StringName, delta: float, mode: StringName = &"best") -> 
 		if src["type"] == "box":
 			if not src["node"].reserve_tool(kind, c, mode):
 				return 0
+		elif src["type"] == "crate":
+			if not src["node"].try_claim(c):
+				return 0
 		else:
 			src["node"].set_meta(&"tool_reserved_by", c)
 		_res = {"kind": kind, "type": src["type"], "node": src["node"], "mode": mode}
@@ -230,11 +272,20 @@ func ensure(who, kind: StringName, delta: float, mode: StringName = &"best") -> 
 		if node.is_carried() or node.reserved_by(kind) != c:
 			_res = {}
 			return 0
+	elif _res["type"] == "crate":
+		if node.claimed_by != c or node.count_of(kind) <= 0:
+			node.release_claim(c)
+			_res = {}
+			return 0
 	elif (node.get_meta(&"tool_reserved_by") if node.has_meta(&"tool_reserved_by") else null) != c:
 		_res = {}
 		return 0
-	var stop: Vector2 = node.interact_point() if _res["type"] == "box" else node.global_position
+	var stop: Vector2 = node.interact_point() if _res["type"] == "box" else (node.use_spot() if _res["type"] == "crate" else node.global_position)
 	if who.walk(stop.round(), delta):
+		if _res["type"] == "crate":
+			_taking = cfg().tool_take_seconds
+			node.open_lid()
+			return 0
 		if _res["type"] == "box":
 			_taking = cfg().tool_take_seconds
 			node.flash_open(cfg().tool_take_seconds)
@@ -264,6 +315,8 @@ func release_reservation() -> void:
 		if node != null and is_instance_valid(node):
 			if _res["type"] == "box":
 				node.release_tool(_res["kind"], c)
+			elif _res["type"] == "crate":
+				node.release_claim(c)
 			elif (node.get_meta(&"tool_reserved_by") if node.has_meta(&"tool_reserved_by") else null) == c:
 				node.set_meta(&"tool_reserved_by", null)
 	_res = {}
@@ -404,6 +457,7 @@ func needed_tools() -> Array:
 			&"builder":
 				jobs.append(&"hammer")
 				jobs.append(&"dig")
+				jobs.append(&"mining")
 				# (he quarries by himself when a blueprint needs large stones and there are none)
 				jobs.append(&"quarry")
 			&"miner":
@@ -429,6 +483,7 @@ func needed_tools() -> Array:
 			&"build":
 				jobs.append(&"hammer")
 				jobs.append(&"dig")
+				jobs.append(&"mining")
 			&"quarry":
 				jobs.append(&"quarry")
 			&"dig":
@@ -561,7 +616,7 @@ func finish_return() -> void:
 
 # Puts it down where he stands, or beside `near_box` (find_free_ground_near): a loose tool that anyone can find again. With no free ground anywhere near it
 # stays in his hands ("Hands full", said once; false) unless `force` (dead, collapsed: it is dropped on the spot).
-func drop(near: Vector2 = Vector2.INF, force: bool = false) -> bool:
+func drop(near: Vector2 = Vector2.INF, force: bool = false, for_load: bool = false) -> bool:
 	if held == &"":
 		return true
 	var at: Vector2 = c.position if near == Vector2.INF else near
@@ -577,14 +632,28 @@ func drop(near: Vector2 = Vector2.INF, force: bool = false) -> bool:
 			return false
 		spot = at.round()
 	var parent: Node = c.get_parent()
+	var lying: Node = null
 	if LOOSE_GROUPS.has(held):
-		PlankPiles.spawn_tool(held, parent, spot, hands.durability)
+		lying = PlankPiles.spawn_tool(held, parent, spot, hands.durability)
 	elif Items.is_item(held):
-		Items.spawn(held, parent, spot, hands.amount if held == &"seed_bag" or held == &"bucket" else 0, hands.durability)
+		lying = Items.spawn(held, parent, spot, hands.amount if held == &"seed_bag" or held == &"bucket" else 0, hands.durability)
+	if for_load and lying != null:
+		lying.set_meta(&"set_down_by", c)
 	if source_box != null and is_instance_valid(source_box):
 		source_box.forget_borrowed(held, c)
 	finish_return()
 	return true
+
+# A HEAVY load is coming into his hands (a large stone, a log, a plank, the toolbox): the tool goes onto free ground beside him, as an ordinary loose thing anyone may take; his
+# reservation and the toolbox's loan go. It is remembered as his, so that he can come back for it from further off than he would look for another. False when there is no free
+# ground ("Hands full").
+func set_down() -> bool:
+	release_reservation()
+	_pa_box = null
+	_pa_acting = -1.0
+	if held == &"":
+		return true
+	return drop(Vector2.INF, false, true)
 
 # Dropped where he stands because something took him out of the world (death, a task given up): said loudly, with the reason.
 func drop_here(why: String = "no reason given") -> void:

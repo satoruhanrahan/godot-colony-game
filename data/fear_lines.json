@@ -1,0 +1,17 @@
+{
+  "_note": "What a Frightened colonist says in the speech bubble above their head (scripts/colonist_fear.gd). 'lines': one is picked at random every 8 to 15 seconds, never the same twice in a row. 'calm_lines': one is said when the fear passes. Add lines to either list freely.",
+  "lines": [
+    "I'm scared",
+    "What do we do?",
+    "This isn't good...",
+    "We shouldn't be here...",
+    "Is it safe?",
+    "The elders warned us...",
+    "Please stay close",
+    "I don't like this place",
+    "Is this a sin?"
+  ],
+  "calm_lines": [
+    "Maybe it is not so bad..."
+  ]
+}

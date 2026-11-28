@@ -68,6 +68,9 @@ func remove(job: Job) -> void:
 
 # The next job for a colonist, claimed and ready (a posted job, else a task or role job), or null.
 func pick_for(colonist) -> Job:
+	var scared = colonist.get("fear")
+	if scared != null and scared.active:
+		return null
 	var posted: Job = best_for(colonist)
 	if posted != null and posted.claim(colonist):
 		return posted

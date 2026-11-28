@@ -153,6 +153,10 @@ func _measure() -> void:
 		_anchor = Vector2(p.x, top - cfg.pit_lift)
 	elif target.is_in_group("beds"):
 		_anchor = Vector2(p.x, _sprite_top(target.sprite))
+	elif target.is_in_group("piers"):
+		# a pier has no picture of its own: the bar stands over the middle of its line of planks
+		var rect: Rect2 = target.footprint_rect()
+		_anchor = Vector2(rect.get_center().x, rect.get_center().y - 18.0)
 	elif target is Sprite2D:
 		_anchor = Vector2(p.x + target.offset.x, _sprite_top(target))
 	elif target is AnimatedSprite2D:
@@ -175,7 +179,9 @@ func _pip_state() -> Dictionary:
 
 # Is the mouse over this target (its picture)?
 func _mouse_over() -> bool:
-	return Rect2(_anchor.x - 16.0, _anchor.y - 2.0, 32.0, maxf(8.0, _base_y - _anchor.y + 4.0)).has_point(get_global_mouse_position())
+	# (a mine entrance's blueprint is two cells wide: all of it answers)
+	var half: float = 32.0 if _alive() and target.is_in_group("mine_sites") else 16.0
+	return Rect2(_anchor.x - half, _anchor.y - 2.0, half * 2.0, maxf(8.0, _base_y - _anchor.y + 4.0)).has_point(get_global_mouse_position())
 
 # The HUD setting: bars and pips show only while the mouse is over the thing.
 func _only_on_hover() -> bool:

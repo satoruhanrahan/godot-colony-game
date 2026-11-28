@@ -7,7 +7,9 @@ extends RefCounted
 #   {"origin": Vector2i, "cols": int, "rows": int, "tiles": Array of PackedByteArray (row y, then column x: tiles[y][x] is the terrain of the cell origin + (x, y)),
 #    "water_type": Array of PackedByteArray (the same shape: 0 no water, 1 FRESH water, 2 SALT water),
 #    "stream": Array[Vector2i] (every fresh cell: the pond and the stream), "spring": Array[Vector2i] (the pond cells), "mouth": Vector2i (the stream's last land cell, beside the sea),
-#    "seed": int, "stats": {...}}
+#    "seed": int, "stats": {...},
+#    "sea_distance": PackedInt32Array (row by row: how many cells each sea cell lies from the nearest land, by a breadth-first walk over the water; 0 on land and fresh water; the water layer
+#    darkens the ocean by it)}
 #
 # Terrain types (the same numbers WaterMap uses): LAND 0, FRESH 1 (the stream and its spring pond: shallow, walkable, drawn with the shallow water art; the only water that crops, the bucket
 # and the dough may use), SEA 3 (shallow ocean, not walkable, drawn with the shallow water art and its shore pieces) and DEEP 2 (ocean far from the coast). SEA and DEEP are SALT.
@@ -55,13 +57,18 @@ const DEFAULT_PARAMS: Dictionary = {
 	"boulder_clear_cells": 8.0,
 	"boulder_beach_cells": 2,
 	"boulder_spacing": 4.0,
-	# THE MINE ENTRANCE (a hillside adit): mine_min .. mine_max cells from the house (the first protected place), at least mine_beach_cells from the sea and the stream, mine_clear_cells from
-	# the other protected places and mine_boulder_cells from every boulder; the cells in front of its doorway must be land reachable from the house. The distances relax a step at a time
-	# on a small island (the list below, nearest to the preferred one first).
-	"mine_range_steps": [Vector2(12.0, 20.0), Vector2(10.0, 22.0), Vector2(8.0, 26.0), Vector2(6.0, 30.0)],
-	"mine_beach_cells": 2,
-	"mine_clear_cells": 4.0,
-	"mine_boulder_cells": 3.0,
+	# THE ROCKY MOUNDS (rocky_mound.gd, the only places a mine can be dug): mound_min .. mound_max of them (2 x 1 cells, the cell below them free too), at least mound_beach_cells from the sea,
+	# the stream and the spring (so never on a beach, never at the map's edge), mound_boulder_cells from every boulder, mound_spacing cells from each other, mound_clear_cells from the protected
+	# places (the house: mound_house_cells). The FIRST one lies in the preferred band from the house (the fixed start's mine); the distances relax a step at a time on a small island. The
+	# rule that one lies within reach of a landing site is the landing guard rail (LandingSites.check), which makes the search go on to the next seed.
+	"mound_min": 2,
+	"mound_max": 4,
+	"mound_range_steps": [Vector2(12.0, 20.0), Vector2(10.0, 22.0), Vector2(8.0, 26.0), Vector2(6.0, 30.0)],
+	"mound_beach_cells": 2,
+	"mound_spacing": 5.0,
+	"mound_clear_cells": 4.0,
+	"mound_house_cells": 6.0,
+	"mound_boulder_cells": 3.0,
 	# THE CLAY DEPOSITS (clay_min .. clay_max cells chosen by the seed, plus clay_extra spare ones the placement may skip): bank cells of the stream (the stream's own cells with dry land to
 	# their north: the picture is a creek-bank tile, clay on top and water below), not within clay_clear_cells of a protected place, a boulder or the mine entrance, and with no sea
 	# within one cell (no beach).
@@ -182,11 +189,12 @@ static func build_island(seed_value: int, params: Dictionary = {}) -> Dictionary
 	stats["ocean_width_avg"] = _average_ocean_width(land, cols, rows)
 	var boulders: Array[Vector2i] = _place_boulders(land, cols, rows, origin, p, seed_value)
 	stats["boulders"] = boulders.size()
-	var mine: Vector2i = _place_mine_entrance(land, cols, rows, origin, p, seed_value, boulders)
-	stats["mine_entrance"] = mine
-	var clay: Dictionary = _place_clay(land, cols, rows, origin, p, seed_value, boulders, mine, stream_cells)
+	# the ROCKY MOUNDS: the ground the player digs a mine entrance into (the left cell of each 2 x 1 footprint)
+	var mounds: Array[Vector2i] = _place_mounds(land, cols, rows, origin, p, seed_value, boulders)
+	stats["mounds"] = mounds.size()
+	var clay: Dictionary = _place_clay(land, cols, rows, origin, p, seed_value, boulders, mounds, stream_cells)
 	stats["clay"] = int(clay["want"])
-	return {"clay": clay["cells"], "clay_want": int(clay["want"]), "mine_entrance": mine, "boulders": boulders, "origin": origin, "cols": cols, "rows": rows, "tiles": tiles, "water_type": water_type, "stream": stream_cells, "spring": spring_cells, "mouth": mouth, "seed": seed_value, "stats": stats}
+	return {"clay": clay["cells"], "clay_want": int(clay["want"]), "mounds": mounds, "boulders": boulders, "origin": origin, "cols": cols, "rows": rows, "tiles": tiles, "water_type": water_type, "stream": stream_cells, "spring": spring_cells, "mouth": mouth, "seed": seed_value, "stats": stats, "sea_distance": dist}
 
 # THE BOULDERS: from the island seed alone. Candidate cells are dry land (not the stream) with only dry land within boulder_beach_cells (no beach), at least boulder_clear_cells from every
 # protected place; they are taken in an order shuffled by the seed, boulder_spacing apart, up to a count of boulder_min .. boulder_max picked by the seed. If the island has too little room
@@ -220,67 +228,86 @@ static func _place_boulders(land: PackedByteArray, cols: int, rows: int, origin:
 				clear -= 1.0
 	return best
 
-# THE MINE ENTRANCE: from the island seed alone. The entrance is the 2 x 1 cell rock face whose LEFT cell is returned (the doorway lies between its two halves, in front of it are two
-# cells of land that people walk on, one cell of land lies behind it). Candidates are inland cells (no sea or stream within mine_beach_cells, then one cell less), in a seeded order; the
-# first that keeps its distance from the house inside the range, from the other protected places, from every boulder, and whose front cell can be reached on foot from the house wins. The
-# range steps (mine_range_steps) are tried in turn, so there is always one on a small island. (-9999, -9999) when there is none.
-static func _place_mine_entrance(land: PackedByteArray, cols: int, rows: int, origin: Vector2i, p: Dictionary, seed_value: int, boulders: Array[Vector2i]) -> Vector2i:
-	var none := Vector2i(-9999, -9999)
+# THE ROCKY MOUNDS: from the island seed alone. A candidate is the LEFT cell of a 2 x 1 footprint whose two cells and the two cells below them (the open side) are all dry land with only dry land
+# within mound_beach_cells (no sea, stream or spring near: never a beach, never the edge of the map), taken in an order shuffled by the seed. The first mound is the first candidate in the preferred
+# band from the house (mound_range_steps; else the first that fits), the others follow in the same order: each keeps mound_spacing from the others, mound_boulder_cells from every boulder, a
+# clearance from the protected places and mound_house_cells from the house. The beach strip, the spacing and the clearance relax one step at a time until mound_min fit. [] when none can.
+static func _place_mounds(land: PackedByteArray, cols: int, rows: int, origin: Vector2i, p: Dictionary, seed_value: int, boulders: Array[Vector2i]) -> Array[Vector2i]:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(seed_value) * 15485863 + 29
+	var want: int = int(p["mound_min"]) + rng.randi() % maxi(1, int(p["mound_max"]) - int(p["mound_min"]) + 1)
+	var best: Array[Vector2i] = []
+	for beach in [int(p["mound_beach_cells"]), maxi(1, int(p["mound_beach_cells"]) - 1)]:
+		var inland: Array[Vector2i] = _inland_cells(land, cols, rows, origin, beach)
+		var inside: Dictionary = {}
+		for c in inland:
+			inside[c] = true
+		var cands: Array[Vector2i] = []
+		for c in inland:
+			if inside.has(c + Vector2i(1, 0)) and inside.has(c + Vector2i(0, 1)) and inside.has(c + Vector2i(1, 1)):
+				cands.append(c)
+		var shuffler := RandomNumberGenerator.new()
+		shuffler.seed = int(seed_value) * 15485863 + 31 + beach
+		for i in range(cands.size() - 1, 0, -1):
+			var j: int = shuffler.randi() % (i + 1)
+			var t: Vector2i = cands[i]
+			cands[i] = cands[j]
+			cands[j] = t
+		for spacing in [float(p["mound_spacing"]), 4.0, 3.0]:
+			for clear in [float(p["mound_clear_cells"]), 2.0, 0.0]:
+				var out: Array[Vector2i] = _pick_mounds(cands, p, boulders, spacing, clear, want)
+				if out.size() > best.size():
+					best = out
+				# (the strictest rules that give mound_min mounds win: the count above that is only what fits)
+				if out.size() >= int(p["mound_min"]):
+					return out
+	return best
+
+static func _mound_fits(c: Vector2i, p: Dictionary, boulders: Array[Vector2i], taken: Array[Vector2i], spacing: float, clear: float) -> bool:
+	var centre: Vector2 = Vector2(c) + Vector2(1.0, 0.5)
+	var idx: int = 0
+	# (the clearance of the house relaxes with the others, never below 3 cells)
+	var house_cells: float = maxf(3.0, float(p["mound_house_cells"]) - (float(p["mound_clear_cells"]) - clear))
+	for entry in p["protect"]:
+		var need: float = house_cells if idx == 0 else clear + float(entry[1])
+		idx += 1
+		if centre.distance_to(Vector2(entry[0] as Vector2i) + Vector2(0.5, 0.5)) < need:
+			return false
+	for b in boulders:
+		if centre.distance_to(Vector2(b) + Vector2(0.5, 0.5)) < float(p["mound_boulder_cells"]):
+			return false
+	for o in taken:
+		if centre.distance_to(Vector2(o) + Vector2(1.0, 0.5)) < spacing:
+			return false
+	return true
+
+static func _pick_mounds(cands: Array[Vector2i], p: Dictionary, boulders: Array[Vector2i], spacing: float, clear: float, want: int) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
 	var protect: Array = p["protect"]
-	if protect.is_empty():
-		return none
-	var house: Vector2i = protect[0][0]
-	var reach: Dictionary = _flood_from([house], func(c: Vector2i) -> bool:
-		var lx: int = c.x - origin.x
-		var ly: int = c.y - origin.y
-		return lx >= 0 and ly >= 0 and lx < cols and ly < rows and land[ly * cols + lx] == 1)
-	for clear in [float(p["mine_clear_cells"]), 2.0, 1.0, 0.0]:
-		for beach in [int(p["mine_beach_cells"]), maxi(1, int(p["mine_beach_cells"]) - 1)]:
-			var cells: Array[Vector2i] = _inland_cells(land, cols, rows, origin, beach)
-			var shuffler := RandomNumberGenerator.new()
-			shuffler.seed = int(seed_value) * 15485863 + 11 + beach
-			for i in range(cells.size() - 1, 0, -1):
-				var j: int = shuffler.randi() % (i + 1)
-				var t: Vector2i = cells[i]
-				cells[i] = cells[j]
-				cells[j] = t
-			for step in p["mine_range_steps"]:
-				var range_v: Vector2 = step
-				for c in cells:
-					var centre: Vector2 = Vector2(c) + Vector2(1.0, 0.5)
-					var d: float = centre.distance_to(Vector2(house) + Vector2(0.5, 0.5))
-					if d < range_v.x or d > range_v.y:
-						continue
-					# the face (2 cells), the cell behind it and the two in front: all dry land, and the front reachable on foot
-					var ok: bool = true
-					for dx in 2:
-						for dy in range(-1, 3):
-							var q := c + Vector2i(dx, dy)
-							var lx: int = q.x - origin.x
-							var ly: int = q.y - origin.y
-							if lx < 0 or ly < 0 or lx >= cols or ly >= rows or land[ly * cols + lx] != 1:
-								ok = false
-					if not ok or not reach.has(c + Vector2i(0, 1)) or not reach.has(c + Vector2i(1, 2)):
-						continue
-					var idx: int = 0
-					for entry in protect:
-						idx += 1
-						if idx == 1:
-							continue
-						if centre.distance_to(Vector2(entry[0] as Vector2i) + Vector2(0.5, 0.5)) < clear + float(entry[1]):
-							ok = false
-					for b in boulders:
-						if centre.distance_to(Vector2(b) + Vector2(0.5, 0.5)) < float(p["mine_boulder_cells"]):
-							ok = false
-					if ok:
-						return c
-	return none
+	# the first: in the band from the house, the nearest band first
+	if not protect.is_empty():
+		var house: Vector2i = protect[0][0]
+		for step in p["mound_range_steps"]:
+			var range_v: Vector2 = step
+			for c in cands:
+				var d: float = (Vector2(c) + Vector2(1.0, 0.5)).distance_to(Vector2(house) + Vector2(0.5, 0.5))
+				if d >= range_v.x and d <= range_v.y and _mound_fits(c, p, boulders, out, spacing, clear):
+					out.append(c)
+					break
+			if not out.is_empty():
+				break
+	for c in cands:
+		if out.size() >= want:
+			break
+		if not out.has(c) and _mound_fits(c, p, boulders, out, spacing, clear):
+			out.append(c)
+	return out
 
 # THE CLAY DEPOSITS: from the island seed alone. {"cells": Array[Vector2i] (the wanted count first, then spare ones: the placement skips any that the dock or a building takes), "want": the count
 # the seed asks for (clay_min .. clay_max), fewer when the stream has too few straight banks}. Candidates are the stream's BANK cells: dry land on exactly ONE of the four sides (the picture is
-# a straight bank, clay on the land side and water on the other three; ClayDeposit turns it to the land side), no sea within one cell, clear of the protected places, the boulders and the mine
-# entrance, the clean ones (nothing sticks out on the diagonals) first, taken in a seeded order. Cells that would need a corner picture are skipped.
-static func _place_clay(land: PackedByteArray, cols: int, rows: int, origin: Vector2i, p: Dictionary, seed_value: int, boulders: Array[Vector2i], mine: Vector2i, stream: Array[Vector2i]) -> Dictionary:
+# a straight bank, clay on the land side and water on the other three; ClayDeposit turns it to the land side), no sea within one cell, clear of the protected places, the boulders and the rocky
+# mounds, the clean ones (nothing sticks out on the diagonals) first, taken in a seeded order. Cells that would need a corner picture are skipped.
+static func _place_clay(land: PackedByteArray, cols: int, rows: int, origin: Vector2i, p: Dictionary, seed_value: int, boulders: Array[Vector2i], mounds: Array[Vector2i], stream: Array[Vector2i]) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(seed_value) * 1299709 + 23
 	var want: int = int(p["clay_min"]) + rng.randi() % maxi(1, int(p["clay_max"]) - int(p["clay_min"]) + 1)
@@ -310,8 +337,9 @@ static func _place_clay(land: PackedByteArray, cols: int, rows: int, origin: Vec
 		for b in boulders:
 			if Vector2(c - b).length() < 2.5:
 				blocked = true
-		if mine.x > -9000 and Vector2(c - mine).length() < 4.0:
-			blocked = true
+		for m in mounds:
+			if (Vector2(c) + Vector2(0.5, 0.5)).distance_to(Vector2(m) + Vector2(1.0, 0.5)) < 4.0:
+				blocked = true
 		if blocked:
 			continue
 		# a BANK cell has dry land on exactly ONE of its four sides (the picture is a straight bank: clay along that side, water on the other three); a CLEAN bank has no land on the two diagonals of the

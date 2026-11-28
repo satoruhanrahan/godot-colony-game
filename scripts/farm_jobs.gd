@@ -297,6 +297,8 @@ class FarmJob extends WorkJobs.WorkJob:
 	var _sheaf: Node2D = null
 	var _presses: int = 0
 	var _hidden: bool = false
+	# Standing at the crate he is taking from (in it, out of sight, or beside one in the open).
+	var _at_crate: bool = false
 	var _door: Vector2 = Vector2.INF
 
 	func init_cell(phase_kind: StringName, c_cell: Vector2i, manager: Node2D) -> FarmJob:
@@ -433,7 +435,7 @@ class FarmJob extends WorkJobs.WorkJob:
 		var best: Node2D = null
 		var best_d: float = INF
 		for crate in c.get_tree().get_nodes_in_group("crates"):
-			if crate.bags.is_empty() or crate.host_building() == null:
+			if crate.bags.is_empty() or Logistics.crate_access(crate).is_empty():
 				continue
 			var d: float = c.position.distance_squared_to(crate.global_position)
 			if d < best_d:
@@ -445,7 +447,7 @@ class FarmJob extends WorkJobs.WorkJob:
 		var best: Node2D = null
 		var best_d: float = INF
 		for crate in c.get_tree().get_nodes_in_group("crates"):
-			if crate.count_of(&"wheat_sheaf") <= 0 or crate.host_building() == null:
+			if crate.count_of(&"wheat_sheaf") <= 0 or Logistics.crate_access(crate).is_empty():
 				continue
 			var d: float = c.position.distance_squared_to(crate.global_position)
 			if d < best_d:
@@ -455,15 +457,21 @@ class FarmJob extends WorkJobs.WorkJob:
 
 	# To a crate's door, a moment inside (out of sight, like putting something in), then a seed bag in his hands or a sheaf on the ground.
 	func _crate_trip(delta: float) -> bool:
-		if _crate == null or not is_instance_valid(_crate) or _crate.host_building() == null:
+		var access: Dictionary = Logistics.crate_access(_crate)
+		if access.is_empty():
 			return _skip_phase()
-		if not _hidden:
-			var door: Vector2 = _crate.host_building().door_position()
+		if not _at_crate:
+			var door: Vector2 = access["door"]
 			if walk(door.round(), delta):
-				c.set_body_visible(&"job", false)
-				_hidden = true
+				_at_crate = true
 				_door = door
-				_timer = 0.7
+				if access["outdoor"]:
+					_crate.open_lid()
+					_timer = 0.4
+				else:
+					c.set_body_visible(&"job", false)
+					_hidden = true
+					_timer = 0.7
 			elif unreachable:
 				return _skip_phase()
 			return false
@@ -490,6 +498,7 @@ class FarmJob extends WorkJobs.WorkJob:
 		return false
 
 	func _come_out() -> void:
+		_at_crate = false
 		if _hidden:
 			c.set_body_visible(&"job", true)
 			if _door != Vector2.INF:
@@ -503,7 +512,7 @@ class FarmJob extends WorkJobs.WorkJob:
 		var others: int = lib.seeds_in_stock(tree, ai) - ai.hands.amount
 		if others > 0:
 			# the empty bag goes back; the next pick takes the fuller one (the toolbox hands out the fullest bag first)
-			if ai.free_hands(self, delta) == 1:
+			if ai.tools.put_away(self, delta):
 				return true
 			return false
 		if not lib.may_thresh(tree, c):

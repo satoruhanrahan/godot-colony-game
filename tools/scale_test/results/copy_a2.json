@@ -1,0 +1,192 @@
+{
+ "factor": 2,
+ "total_side": 54,
+ "land_side": 36,
+ "land_px": 1152,
+ "cells": 2916,
+ "land_ratio": 3.24,
+ "path": "C:\\Users\\Sator\\AppData\\Local\\Temp\\colony_scale\\area2",
+ "substitutions": [
+  {
+   "file": "*",
+   "old": "Rect2(0, 0, 640, 640)",
+   "matches": 34
+  },
+  {
+   "file": "island_gen.gd",
+   "old": "\"land_rect\": Rect2i(0, 0, 20, 20),",
+   "matches": 1
+  },
+  {
+   "file": "island_gen.gd",
+   "old": "\"boulder_min\": 3,",
+   "matches": 1
+  },
+  {
+   "file": "island_gen.gd",
+   "old": "\"boulder_max\": 6,",
+   "matches": 1
+  },
+  {
+   "file": "island_gen.gd",
+   "old": "\"clay_min\": 8,",
+   "matches": 1
+  },
+  {
+   "file": "island_gen.gd",
+   "old": "\"clay_max\": 12,",
+   "matches": 1
+  },
+  {
+   "file": "landing_sites.gd",
+   "old": "const LAND_RECT: Rect2i = Rect2i(0, 0, 20, 20)",
+   "matches": 1
+  },
+  {
+   "file": "tree_scatter.gd",
+   "old": "rng.randf_range(40.0, 600.0), rng.randf_range(80.0, 610.0)",
+   "matches": 1
+  },
+  {
+   "file": "tree_scatter.gd",
+   "old": "clampi(int(round(grove_total / 5.0)), 1, 5)",
+   "matches": 1
+  },
+  {
+   "file": "game_start.gd",
+   "old": "rng.randf_range(24.0, 616.0), rng.randf_range(32.0, 616.0)",
+   "matches": 1
+  },
+  {
+   "file": "game_start.gd",
+   "old": "LANDING_MARGIN if not landing_site.is_empty() else 5)",
+   "matches": 1
+  },
+  {
+   "file": "island_fit.gd",
+   "old": "<= 640.0",
+   "matches": 1
+  },
+  {
+   "file": "logistics.gd",
+   "old": "const WALK_RECT: Rect2 = Rect2(2, 16, 636, 624)",
+   "matches": 1
+  },
+  {
+   "file": "building_interior.gd",
+   "old": "const FIRST_ORIGIN: Vector2 = Vector2(2400, 0)",
+   "matches": 1
+  },
+  {
+   "file": "mine_interior.gd",
+   "old": "const ORIGIN: Vector2 = Vector2(2400.0, 1400.0)",
+   "matches": 1
+  }
+ ],
+ "timed": [
+  "bed._process",
+  "berry_bush._process",
+  "boardwalk_layer._draw",
+  "boulder._process",
+  "build_menu._process",
+  "build_mode._process",
+  "builder._process",
+  "building._draw",
+  "building._process",
+  "building_interior._process",
+  "bundle_pile._process",
+  "camera_follow._process",
+  "campfire._process",
+  "carry_together._physics_process",
+  "character_animator.pose",
+  "character_animator.work_cycle",
+  "character_bars._process",
+  "clay_deposit._process",
+  "clock_hud._process",
+  "colonist._path_to",
+  "colonist._process",
+  "colonist_fear._process",
+  "colonist_list._process",
+  "colonist_order_ai.go",
+  "colonist_order_ai.tick",
+  "colonist_picker._process",
+  "colonist_view_guard._process",
+  "colony._process",
+  "crate._process",
+  "crate_panel._process",
+  "day_night_tint._process",
+  "designation_mode._process",
+  "dough_board._draw",
+  "dough_board._process",
+  "draw_debug._draw",
+  "draw_debug._process",
+  "fire_works._process",
+  "footprints.base_rects",
+  "footprints.path_around",
+  "forge._process",
+  "game_start._process",
+  "gangplank._draw",
+  "gangplank._process",
+  "grass_patch._process",
+  "grinding_stone._process",
+  "hauler._process",
+  "held_item_guard._process",
+  "held_slot._process",
+  "hover_names._process",
+  "hud._process",
+  "hunger_bar_hud._draw",
+  "hunger_bar_hud._process",
+  "hunger_meter._process",
+  "interaction._process",
+  "job_board.pick_for",
+  "letter_panel._process",
+  "logistics.travel_cost",
+  "lumberjack_move_test._process",
+  "main_character._physics_process",
+  "main_character._process",
+  "mine_entrance._draw",
+  "mine_guard._process",
+  "mine_interior._draw",
+  "mine_interior._process",
+  "mound_panel._process",
+  "opening_hints._process",
+  "orders_panel._process",
+  "pause_menu._process",
+  "pier_post._draw",
+  "pit_saw._process",
+  "plot_manager._draw",
+  "plot_manager._process",
+  "rest_bar_hud._draw",
+  "rest_bar_hud._process",
+  "rest_indicator._draw",
+  "rest_indicator._process",
+  "rest_meter._process",
+  "rocky_mound._draw",
+  "rowboat._draw",
+  "sawmill._process",
+  "ship._draw",
+  "ship_hud._process",
+  "ship_manager._process",
+  "sleep_skip._process",
+  "speech_bubbles._process",
+  "storage._process",
+  "toolbox._process",
+  "torch._draw",
+  "torch._process",
+  "tree._process",
+  "tree_blocker._process",
+  "ui._process",
+  "unlock_manager._process",
+  "voyage._draw",
+  "voyage._process",
+  "water_layer._ambient",
+  "water_layer._draw",
+  "water_layer._ocean_ambient",
+  "water_layer._process",
+  "water_map.route",
+  "work_overlay._draw",
+  "work_overlay._process",
+  "work_progress._process",
+  "worker_rest._process"
+ ]
+}

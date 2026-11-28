@@ -34,6 +34,17 @@ const SHORE_TEXT: String = "Too close to the shore."
 
 var active: bool = false
 var type_index: int = 0
+# The PIER (pier.gd): its length in cells ([ and ] change it while it is the chosen building), the ghost that shows its cells green or red, and the last answer of Pier.check (kept a moment: it is
+# worked out with the ship's route, which is not free).
+var pier_length: int = 5
+var _pier_ghost: Node2D = null
+var _pier_key: String = ""
+var _pier_check: Dictionary = {"ok": false, "text": ""}
+var _pier_checked_at: float = -10.0
+# The self-check places the pier by a point of the world instead of the real mouse.
+var pier_cursor: Vector2 = Vector2.INF
+# The same for the other buildings.
+var test_cursor: Vector2 = Vector2.INF
 
 @onready var ghost: Sprite2D = $Ghost
 
@@ -51,11 +62,18 @@ func _ready() -> void:
 		add_child(unlocks)
 	unlocks.changed.connect(_on_unlocks_changed)
 	Unlocks.changed.connect(_on_star_changed)
+	# The mine entrance has a card too (the Mine tab). It is not placed like a building: choosing it starts the order 'Dig mine entrance' (choose a rocky mound).
+	if not building_types.any(func(t: BuildingType) -> bool: return t.mine_site):
+		building_types.append(load("res://scripts/mine_site.gd").type())
 	menu = load("res://scripts/build_menu.gd").new()
 	menu.name = "BuildMenu"
 	add_child(menu)
 	menu.setup(self)
 	Ui.register_closable(Callable(self, "is_panel_open"), Callable(self, "close_panel"), "build mode (the build menu)", Ui.TIER_BUILD)
+	_pier_ghost = _PierGhost.new()
+	_pier_ghost.name = "PierGhost"
+	_pier_ghost.visible = false
+	add_child(_pier_ghost)
 	_set_active(false)
 
 # (For the UI's Esc: close the menu first, pause only when nothing is open.)
@@ -101,6 +119,8 @@ func _set_active(value: bool) -> void:
 	var was: bool = active
 	active = value and not building_types.is_empty()
 	ghost.visible = active
+	if _pier_ghost != null:
+		_pier_ghost.visible = false
 	if active and not was:
 		Ui.sfx("ui_open")
 	elif was and not active:
@@ -144,6 +164,12 @@ func _locked_hint(type: BuildingType) -> String:
 func unavailable_reason(type: BuildingType) -> String:
 	if _locked(type):
 		return _locked_hint(type)
+	if type.mine_site:
+		var MineSite = load("res://scripts/mine_site.gd")
+		var why: String = MineSite.availability(get_tree())
+		if why == "" and MineSite.first_site(get_tree()) == MineSite.NONE:
+			why = MineSite.TEXT_BLOCKED if not load("res://scripts/water_map.gd").mound_cells.is_empty() else MineSite.TEXT_MOUND
+		return why
 	var room: Node2D = _room_he_is_in()
 	if room != null and (type.indoor_only or type.indoor_ok) and not room.has_room_for(type):
 		return room.cannot_fit_text(type.indoor_limit_key)
@@ -176,13 +202,31 @@ func _select_type(index: int) -> void:
 	if _locked(type):
 		# It can be looked at (greyed) but not placed.
 		_say(_locked_hint(type))
-	ghost.texture = type.texture
+	ghost.texture = null if type.pier else type.texture
 	ghost.offset = type.sprite_offset
 	menu.refresh()
 
 # Chosen with the mouse in the menu.
 func choose(index: int) -> void:
+	if index >= 0 and index < building_types.size() and building_types[index].mine_site:
+		start_mine_order()
+		return
 	_select_type(index)
+
+# The Build menu's 'Mine entrance' card: the menu closes and the order's marking starts (a click on a rocky mound), for "Anyone".
+func start_mine_order() -> String:
+	var type: BuildingType = load("res://scripts/mine_site.gd").type()
+	var why: String = unavailable_reason(type)
+	var marks: Node = get_tree().get_first_node_in_group("designation_mode")
+	var colony: Node = get_tree().get_first_node_in_group("colony")
+	if why == "" and (marks == null or colony == null):
+		why = "Cannot give this order here."
+	if why != "":
+		_say(why)
+		return why
+	_set_active(false)
+	marks.start(colony.anyone, &"mine")
+	return ""
 
 # Step to the next (+1) or previous (-1) option, wrapping round at the ends.
 func _cycle(step: int) -> void:
@@ -190,7 +234,7 @@ func _cycle(step: int) -> void:
 	# (the ones still locked are skipped)
 	for i in count:
 		var next: int = (type_index + step * (i + 1) + count * 4) % count
-		if not is_unlock_locked(building_types[next]) and not is_hidden(building_types[next]):
+		if not is_unlock_locked(building_types[next]) and not is_hidden(building_types[next]) and not building_types[next].mine_site:
 			_select_type(next)
 			return
 
@@ -200,6 +244,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_active(not active)
 			get_viewport().set_input_as_handled()
 		# (Esc is the UI's: it closes this menu first, and only then pauses.)
+		elif active and building_types[clampi(type_index, 0, building_types.size() - 1)].pier and (event.keycode == KEY_BRACKETLEFT or event.keycode == KEY_BRACKETRIGHT):
+			var t: BuildingType = building_types[type_index]
+			pier_length = clampi(pier_length + (1 if event.keycode == KEY_BRACKETRIGHT else -1), t.pier_min, t.pier_max)
+			_pier_key = ""
+			get_viewport().set_input_as_handled()
 		elif active and event.keycode >= KEY_1 and event.keycode <= KEY_9:
 			var index: int = event.keycode - KEY_1
 			if index < building_types.size():
@@ -225,6 +274,11 @@ func _process(_delta: float) -> void:
 		return
 	menu.refresh()
 	var type: BuildingType = building_types[type_index]
+	if type.pier:
+		_process_pier(type)
+		return
+	if _pier_ghost != null:
+		_pier_ghost.visible = false
 	if _is_indoor_placement(type):
 		# Inside a room too: the exact pixel under the cursor (Shift snaps to the grid), green / red, the reason on hover.
 		var in_origin: Vector2 = free_origin(type)
@@ -266,6 +320,9 @@ func _try_place() -> void:
 	var type: BuildingType = building_types[type_index]
 	if _locked(type):
 		_say(_locked_hint(type))
+		return
+	if type.pier:
+		_place_pier(type)
 		return
 	# In a room only the indoor types go up (the Wooden Bed, the Crate, and the Table in a house); elsewhere the
 	# indoor-only ones do not.
@@ -312,6 +369,83 @@ func _try_place() -> void:
 	get_parent().add_child(building, true)
 	AudioManager.play("blueprint_place", building.position)
 	print("Placed %s blueprint at %s" % [type.type_name, building.position])
+
+# --- The pier: from the shore cell under the cursor straight out to sea ----------------------------------------------------------------------------------
+
+func _dock_data() -> Dictionary:
+	var anchor: Variant = get_parent().get("hull_anchor")
+	return DockPlanner.dock_data(anchor if anchor != null else Vector2(62.0, 84.0))
+
+# The pier the cursor would place: {"shore", "dir"} and the answer of Pier.check for the chosen length ({} when the cursor is not on a shore or the sea beside one).
+func pier_at(cell: Vector2i, length: int) -> Dictionary:
+	var cand: Dictionary = Pier.candidate(cell)
+	if cand.is_empty():
+		return {"ok": false, "text": Pier.TEXT_SHORE, "cells": [] as Array[Vector2i]}
+	var key: String = "%s|%d|%d" % [str(cand["shore"]), int(cand["dir"]), length]
+	var now: float = Time.get_ticks_msec() / 1000.0
+	if key != _pier_key or now - _pier_checked_at > 1.0:
+		_pier_key = key
+		_pier_checked_at = now
+		_pier_check = Pier.check(get_tree(), cand["shore"], int(cand["dir"]), length, _dock_data())
+		var planks: int = type_pier().planks_per_cell * length
+		if bool(_pier_check["ok"]) and PlankGuard.blocks(get_tree(), planks):
+			_pier_check = {"ok": false, "text": PlankGuard.TEXT}
+	return {"ok": bool(_pier_check["ok"]), "text": String(_pier_check["text"]), "cells": Pier.cells_for(cand["shore"], int(cand["dir"]), length), "shore": cand["shore"], "dir": int(cand["dir"])}
+
+func type_pier() -> BuildingType:
+	for t in building_types:
+		if t.pier:
+			return t
+	return Pier.type()
+
+func _pier_mouse() -> Vector2:
+	return pier_cursor if pier_cursor != Vector2.INF else get_global_mouse_position()
+
+func _process_pier(type: BuildingType) -> void:
+	ghost.visible = false
+	var m: Vector2 = _pier_mouse()
+	var cell := Vector2i(floori(m.x / CELL), floori(m.y / CELL))
+	if _locked(type):
+		_pier_ghost.visible = false
+		return
+	var r: Dictionary = pier_at(cell, pier_length)
+	last_result = {"ok": r["ok"], "amber": false, "text": r["text"]}
+	_pier_ghost.visible = true
+	_pier_ghost.cells = r["cells"]
+	_pier_ghost.ok = bool(r["ok"])
+	_pier_ghost.queue_redraw()
+	var head: Vector2 = m + Vector2(0, -22)
+	var cost: String = "%d planks + %d logs" % [type.planks_per_cell * pier_length, type.logs_per_cell * pier_length]
+	var text: String = "Pier, %d cells: %s ([ ] length)" % [pier_length, cost]
+	if not r["ok"]:
+		text = "%s  (%s)" % [r["text"], "Pier, %d cells" % pier_length]
+	Ui.world_text("ghost_reason", get_viewport(), head, text, "small", Color(1.0, 0.85, 0.4) if r["ok"] else Color(1.0, 0.55, 0.45))
+
+func _place_pier(_type: BuildingType) -> void:
+	var m: Vector2 = _pier_mouse()
+	var r: Dictionary = pier_at(Vector2i(floori(m.x / CELL), floori(m.y / CELL)), pier_length)
+	if not bool(r["ok"]):
+		_say(String(r["text"]))
+		return
+	var b: Node2D = Pier.spawn(get_parent(), r["shore"], int(r["dir"]), pier_length, false, _dock_data())
+	if b == null:
+		_say(Pier.TEXT_ROOM)
+		return
+	_pier_key = ""
+	AudioManager.play("blueprint_place", b.position)
+	print("Placed Pier blueprint at %s: %d cells %s" % [str(r["shore"]), pier_length, "north" if int(r["dir"]) < 0 else "south"])
+
+# The pier's cells drawn green or red over the water (a thin line of tinted cells).
+class _PierGhost extends Node2D:
+	var cells: Array[Vector2i] = []
+	var ok: bool = false
+	func _init() -> void:
+		z_index = 20
+	func _draw() -> void:
+		var tint: Color = Color(0.4, 1.0, 0.4, 0.5) if ok else Color(1.0, 0.3, 0.3, 0.5)
+		for c in cells:
+			draw_rect(Rect2(Vector2(c) * 32.0, Vector2(32.0, 32.0)), tint, true)
+			draw_rect(Rect2(Vector2(c) * 32.0, Vector2(32.0, 32.0)), Color(tint.r, tint.g, tint.b, 0.9), false, 1.0)
 
 # --- Free placement (outdoors) --------------------------------------------------------------------------------------
 
@@ -381,7 +515,7 @@ func free_origin(type: BuildingType) -> Vector2:
 		return in_room.snap_origin(get_global_mouse_position())
 	if Input.is_key_pressed(snap_modifier):
 		return _origin_for(_top_left_under_mouse(type), type)
-	var m: Vector2 = get_global_mouse_position()
+	var m: Vector2 = get_global_mouse_position() if test_cursor == Vector2.INF else test_cursor
 	return Vector2(roundf(m.x), roundf(m.y + type.footprint.y * CELL * 0.5))
 
 func footprint_at(type: BuildingType, origin: Vector2) -> Rect2:

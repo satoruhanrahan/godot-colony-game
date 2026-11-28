@@ -105,6 +105,9 @@ func _ready() -> void:
 	job_board = load("res://scripts/job_board.gd").new()
 	job_board.name = "JobBoard"
 	add_child(job_board)
+	bubbles = load("res://scripts/speech_bubbles.gd").new()
+	bubbles.name = "SpeechBubbles"
+	add_child(bubbles)
 	# (the Miner's jobs are compiled now, not in the middle of a frame the first time somebody goes into the mine: a Hauler asks for them as soon as there is ore lying there)
 	load("res://scripts/mine_jobs.gd")
 	# The marks of the colonists' tasks, and the designation mode that makes them (designation_mode.gd).
@@ -158,6 +161,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		if ship != null:
 			ship.call_ship_now()
 		get_viewport().set_input_as_handled()
+	# Ctrl+J (debug builds only): everybody Frightened calms down at once.
+	elif OS.is_debug_build() and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_J and event.ctrl_pressed:
+		var calmed: int = calm_everyone()
+		var hud_j: Node = get_tree().get_first_node_in_group("hud")
+		if calmed == 0 and hud_j != null:
+			hud_j.say("Debug: nobody is frightened")
+		get_viewport().set_input_as_handled()
 	# F: the colonist near him follows (Follow me) or stays (Stay here), whichever he was not doing.
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F and not event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed and not Ui.any_panel_open():
 		toggle_nearest_order()
@@ -185,6 +195,11 @@ func toggle_nearest_order() -> String:
 		if hud != null:
 			hud.say(why)
 		return why
+	var scared: String = best.scared_refusal()
+	if scared != "":
+		if hud != null:
+			hud.say(scared)
+		return scared
 	var Orders = load("res://scripts/colonist_orders.gd")
 	var next: int = Orders.Stance.STAY if best.orders.stance == Orders.Stance.FOLLOW else Orders.Stance.FOLLOW
 	best.set_stance(next)
@@ -193,6 +208,57 @@ func toggle_nearest_order() -> String:
 	if hud != null:
 		hud.say(text)
 	return text
+
+# --- Frightened (colonist_fear.gd) ----------------------------------------------------------------------------------------
+
+# The speech bubbles over the colonists' heads.
+var bubbles: Node = null
+# What the HUD is to add to the next "N colonists, M beds" line (the arrival message of a Frightened settler).
+var arrival_note: String = ""
+# The ones who calmed down in the last moments (named together in one message).
+const CALM_TOGETHER_SECONDS: float = 4.0
+var _calmed_names: Array = []
+var _calmed_at: float = -100.0
+
+# "Jack has calmed down" ("Jack and Nell have calmed down" when they come to it together).
+func note_calmed(colonist: Node) -> void:
+	if _clock - _calmed_at > CALM_TOGETHER_SECONDS:
+		_calmed_names.clear()
+	_calmed_at = _clock
+	_calmed_names.append(colonist.display_name)
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if hud != null:
+		hud.say("%s %s calmed down" % [_name_list(_calmed_names), "has" if _calmed_names.size() == 1 else "have"])
+
+# The arrival message of Frightened settlers (those who land one after another are named together).
+const ARRIVE_TOGETHER_SECONDS: float = 8.0
+var _arrived_names: Array = []
+var _arrived_at: float = -100.0
+
+func note_arrived(colonist: Node) -> void:
+	if _clock - _arrived_at > ARRIVE_TOGETHER_SECONDS:
+		_arrived_names.clear()
+	_arrived_at = _clock
+	_arrived_names.append(colonist.display_name)
+	arrival_note = "%s came ashore. They are afraid to step onto this land. Give them a day." % _name_list(_arrived_names)
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if hud != null:
+		hud.say(arrival_note)
+
+# "Jack", "Jack and Nell", "Jack, Nell and Ivo".
+func _name_list(names: Array) -> String:
+	if names.size() < 2:
+		return "" if names.is_empty() else String(names[0])
+	return "%s and %s" % [", ".join(names.slice(0, -1)), names[-1]]
+
+# Everybody who is Frightened calms down now (the debug key). How many there were.
+func calm_everyone() -> int:
+	var n: int = 0
+	for c in colonists:
+		if is_instance_valid(c) and c.fear != null and c.fear.active:
+			c.fear.calm()
+			n += 1
+	return n
 
 # The point free colonists gather round: the MainCharacter, or where he was last seen.
 func player_anchor() -> Vector2:
@@ -240,7 +306,23 @@ func _next_palette() -> CharacterPalette:
 		return load(PaletteList.FRIEND_PATH) as CharacterPalette
 	return PaletteList.unused_palette(get_tree())
 
+# The friend waits for the first frames of a landing the player chose (ShipManager sets hold_friend; land_held_friend lands him beside the player).
+var hold_friend: bool = false
+var _held_count: int = 0
+# Where the friend steps ashore (a landing the player chose: beside the player); Vector2.INF = at the landing point.
+var friend_start: Vector2 = Vector2.INF
+
+func land_held_friend() -> void:
+	hold_friend = false
+	if _held_count > 0 and colonists.is_empty():
+		var n: int = _held_count
+		_held_count = 0
+		_spawn_colonists(n)
+
 func _spawn_colonists(count: int) -> void:
+	if hold_friend and colonists.is_empty() and not _friend_landed:
+		_held_count = count
+		return
 	for i in count:
 		var colonist: Colonist = COLONIST_SCENE.instantiate()
 		colonist.landing_position = landing.global_position
@@ -250,6 +332,8 @@ func _spawn_colonists(count: int) -> void:
 			colonist.display_name = SettlerData.pick_name(names_in_use(), rng)
 		# A batch spreads out a little so nobody stands exactly on top of another.
 		colonist.position = landing.global_position + Vector2(i * 6.0, 0.0)
+		if colonist.is_friend and friend_start != Vector2.INF:
+			colonist.position = friend_start
 		# Same y-sorted parent as the other characters.
 		get_parent().add_child(colonist)
 		colonist.became_unhoused.connect(_on_colonist_unhoused)
@@ -282,6 +366,9 @@ func spawn_settler(background: StringName, at: Vector2) -> Node:
 	# (down the quay and up onto the land behind it, then to the old landing point's neighbourhood)
 	var ashore: Vector2 = ship.land_point() if ship != null and ship.land_point() != Vector2.ZERO else landing.global_position
 	colonist.walk_off_ship(ashore + Vector2(rng.randf_range(-14.0, 14.0), rng.randf_range(-6.0, 6.0)))
+	# (setting foot on this land is a sin to them: Frightened for their first day)
+	if colonist.fear.start():
+		note_arrived(colonist)
 	colonist_added.emit(colonist)
 	print("%s (%s) came ashore" % [colonist.display_name, background])
 	_assign_colonists()
@@ -384,6 +471,10 @@ func _unhoused_count() -> int:
 func _housed_count() -> int:
 	return colonists.size() - _unhoused_count()
 
+# Beds in finished houses that nobody has claimed (0 until the player has built a house, or while every bed is taken): a settler needs one.
+func free_houses() -> int:
+	return _free_beds()
+
 # Beds in finished buildings that nobody has claimed.
 func _free_beds() -> int:
 	var n: int = 0
@@ -405,6 +496,8 @@ func save_state() -> Dictionary:
 			"hunger": c.hunger.value, "rest": c.rest.value, "x": c.position.x, "y": c.position.y,
 			"nights_without_bed": c.nights_without_bed, "wants_leave": c.wants_leave, "leave_reason": c.leave_reason, "leave_ordered": c.leave_ordered,
 			"stance": c.orders.stance, "roles": c.orders.roles.map(func(r) -> String: return String(r)),
+			# (clock-seconds of fear still to come, 0 = calm)
+			"fear_left": c.fear.remaining(),
 			"held": held_state(c.order_ai.hands), "pocket_torches": c.order_ai.pocket_torches,
 		})
 	var player: Node = get_tree().get_first_node_in_group("player")
@@ -547,6 +640,8 @@ func load_state(d: Dictionary) -> void:
 			colonist.orders.roles.append(StringName(r))
 		restore_held(colonist.order_ai.hands, p.get("held", {}))
 		colonist.order_ai.pocket_torches = int(p.get("pocket_torches", 0))
+		if float(p.get("fear_left", 0.0)) > 0.0:
+			colonist.fear.start(float(p["fear_left"]))
 		colonist_added.emit(colonist)
 	var player_node: Node = get_tree().get_first_node_in_group("player")
 	if player_node != null and d.has("player_held"):

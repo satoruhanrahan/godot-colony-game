@@ -25,6 +25,8 @@ const Items = preload("res://scripts/items.gd")
 const GroundPlacement = preload("res://scripts/ground_placement.gd")
 
 const SKIP_SECONDS: float = 30.0
+# What every dig order and the Miner role say while there is no mine entrance (the player builds it: mine_site.gd).
+const NO_MINE_TEXT: String = "Build a mine entrance first"
 # Loose things within this many pixels of him count as "near him" for the ore batch.
 const NEAR_PX: float = 130.0
 const TORCH_PAUSE: float = 0.4
@@ -115,9 +117,10 @@ static func pick(colonist) -> RefCounted:
 	var room: MineInterior = room_of_world()
 	var tree: SceneTree = colonist.get_tree()
 	if room == null or tree.get_first_node_in_group("mine_entrances") == null:
-		said(ai, "no_marks", "No dig marks")
+		said(ai, "no_mine", NO_MINE_TEXT)
 		ai.mine_waiting = false
 		return null
+	cleared(ai, "no_mine")
 	var entrance: Node = room.building
 	if entrance == null or not is_instance_valid(entrance):
 		return null
@@ -165,7 +168,7 @@ static func task_job(colonist, task: Dictionary) -> RefCounted:
 	var room: MineInterior = room_of_world()
 	var tree: SceneTree = colonist.get_tree()
 	if room == null or tree.get_first_node_in_group("mine_entrances") == null:
-		WorkJobs._finish_task(colonist, task, "There is no mine to dig in.")
+		WorkJobs._finish_task(colonist, task, NO_MINE_TEXT)
 		return null
 	if room.marks_count() == 0:
 		WorkJobs._finish_task(colonist, task, "Done digging." if int(task.get("done", 0)) > 0 else "No cells are marked to dig.")
@@ -206,8 +209,10 @@ static func give_order(who, say: bool = true) -> String:
 	var hud: Node = tree.get_first_node_in_group("hud")
 	var room: MineInterior = room_of_world()
 	var refusal: String = ""
-	if room == null or tree.get_first_node_in_group("mine_entrances") == null:
-		refusal = "There is no mine to dig in."
+	if who.has_method("scared_refusal") and who.scared_refusal() != "":
+		refusal = who.scared_refusal()
+	elif room == null or tree.get_first_node_in_group("mine_entrances") == null:
+		refusal = NO_MINE_TEXT
 	elif room.marks_count() == 0:
 		refusal = "No cells are marked to dig."
 	if refusal != "":
@@ -520,7 +525,7 @@ class MineHaulJob extends WorkJobs.WorkJob:
 			"to_item":
 				if item == null or not is_instance_valid(item) or item.is_queued_for_deletion():
 					return true
-				# (the pickaxe goes back into the toolbox first: one thing in his hands)
+				# (a tool in his hands is set down first: one thing in his hands; underground it is laid at the mine's doorway)
 				var free: int = ai.free_hands(self, delta)
 				if free == 0:
 					return false

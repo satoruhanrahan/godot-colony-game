@@ -3,12 +3,12 @@ extends RefCounted
 
 # FITS THE WORLD TO THE ISLAND: whatever was placed in the scene (or by the opening) where the ocean now is, or, for a building, within one cell of it, is moved to the nearest land
 # cell that is free (the same ring search the items use) rather than deleted. Returns the list of what moved: [{"name", "from", "to", "why"}] (the game prints it once).
-# The people (the player, the colonists), the camera, the water, the ship, the markers and the clay deposits (they lie ON the stream's bank cells on purpose) are not touched.
+# The people (the player, the colonists), the camera, the water, the ships and boats (the scheduled ship and the player's own vessels, voyage.gd), the markers and the clay deposits (they lie ON the stream's bank cells on purpose) are not touched.
 
 const WaterMap = preload("res://scripts/water_map.gd")
 const GroundPlacement = preload("res://scripts/ground_placement.gd")
 
-const SKIP_NAMES: Array = ["Ground", "WaterLayer", "Camera2D", "MainCharacter", "Colony", "BuildMode", "DayNightTint", "ShipLanding", "Gangplank", "Ship", "ShipDock", "BoardingPoint", "LandingPoint", "PlankYard", "GameClock", "ClockHud", "Hud", "WorkProgress", "OpeningHints", "GrassField", "BerryField"]
+const SKIP_NAMES: Array = ["Ground", "WaterLayer", "Camera2D", "MainCharacter", "Colony", "BuildMode", "DayNightTint", "ShipLanding", "Gangplank", "Ship", "Rowboat", "ShipDock", "BoardingPoint", "LandingPoint", "PlankYard", "GameClock", "ClockHud", "Hud", "WorkProgress", "OpeningHints", "GrassField", "BerryField"]
 const BUILDING_GROUPS: Array = ["buildings", "storages", "sawmills", "pit_saws"]
 
 static func fit(root: Node) -> Array:
@@ -17,7 +17,7 @@ static func fit(root: Node) -> Array:
 		return moved
 	var tree: SceneTree = root.get_tree()
 	for child in root.get_children():
-		if not (child is Node2D) or SKIP_NAMES.has(String(child.name)) or child is TileMapLayer or child.is_in_group("colonists") or child.is_in_group("player") or child.is_in_group("pier_posts") or child.is_in_group("bodies") or child is ClayDeposit:
+		if not (child is Node2D) or SKIP_NAMES.has(String(child.name)) or child is TileMapLayer or child.is_in_group("colonists") or child.is_in_group("player") or child.is_in_group("pier_posts") or child.is_in_group("player_vessels") or child.is_in_group("bodies") or child is ClayDeposit:
 			continue
 		var node: Node2D = child
 		var p: Vector2 = node.global_position

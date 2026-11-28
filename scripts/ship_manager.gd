@@ -13,6 +13,15 @@ const WaterMap = preload("res://scripts/water_map.gd")
 # colony has, the smaller the offer) and who they would be ("two farmers and a carpenter"). The player answers with how many to accept (0 to the offer); the reply
 # leaves with the departing ship and decides how many come on the ship after it. No reply before it sails = 0, and the next letter says so.
 #
+# TWO WAYS TO ARRIVE (mode). With a PIER (one the player built, pier.gd, or the old generated boardwalk of the fixed start) the ship docks at its end with the gangplank: the letter is delivered at
+# once, settlers walk down the gangplank in full batches, colonists walk up it. With NO PIER the ship lies at ANCHOR offshore near the landing point (the anchorage, worked out from the landing site)
+# and a ROWBOAT (rowboat.gd) carries the letter, the supplies, ONE settler at most and whoever leaves between the ship and the beach: the letter and the settler come ashore when the boat touches the
+# beach (BOAT_ROW_SECONDS after the ship anchors), the boat waits there, and goes back before the ship sails. The offer of the letter is capped at BOAT_BATCH_LIMIT and the letter says why. The
+# timing (every ship_interval_days, the stay, the slides) is the same either way. A pier finished between visits changes the NEXT visit (a ship already at anchor stays at anchor); taking it
+# down sends the ships back to anchor. THE PLAYER'S OWN SHIP (voyage.gd) is another vessel: it is only moved by the player. The scheduled ship anchors away from where it lies (the anchorage is
+# worked out again at each arrival) and, with a pier, waits outside while the player's ship is in the berth. The START of a game (a landing the player chose): the player sailed his own ship and rowed
+# ashore; the friend steps ashore beside him (_friend_steps_ashore) and the clock and this schedule start with the real world.
+#
 # Everything is timed from the game clock's absolute time (total_seconds), so the sleep time-skip, fast forward and pausing can never make it inconsistent: a ship that
 # docks while the player sleeps is docked when he wakes with its letter waiting, and what is left of its stay is simply what the clock says (never longer than a day).
 # Dying and leaving are different ways out: board() takes a colonist off the books for good (Colony.remove_colonist), dying goes through Colony.colonist_died.
@@ -27,6 +36,12 @@ signal colonist_boarded(colonist_name: String)
 signal reply_sent(count: int)
 
 enum State { AWAY, ARRIVING, DOCKED, DEPARTING }
+enum Mode { PIER, OFFSHORE }
+
+# The rowboat's way between the ship and the beach (clock seconds, each way), how many settlers it carries, how far off the beach the ship anchors (cells).
+const BOAT_ROW_SECONDS: float = 8.0
+const BOAT_BATCH_LIMIT: int = 1
+const ANCHOR_CELLS: int = 6
 
 @export_group("Timing")
 @export var ship_interval_days: int = 6
@@ -67,6 +82,20 @@ var ship: Ship = null
 var landing: ShipLanding = null
 # The gangplank over the gap between the boardwalk and the ship: laid while docked, pulled in before the ship leaves (the ship waits until nobody is on it).
 var gangplank: Gangplank = null
+# The way the ship arrives now (or will, when it is away): at the pier, or at anchor with the rowboat. The rowboat, the anchorage, and the state of an anchored visit.
+var mode: Mode = Mode.PIER
+var rowboat: Rowboat = null
+var anchorage: Dictionary = {}
+var pier_node: Node2D = null
+var visit_ready: bool = true
+var boat_ashore: bool = false
+var offshore_visits: int = 0
+var pier_hint_said: bool = false
+var _pending_plan: Dictionary = {}
+var _posts: Array[Node] = []
+var _berth_hint_said: bool = false
+# The line the friend said when he stepped ashore beside the player (a landing the player chose).
+var friend_line: String = ""
 var _last_now: float = -1.0
 var _gang_wait: float = 0.0
 var colony: Node = null
@@ -126,22 +155,12 @@ func setup(owner_colony: Node, world: Node, landing_point: Vector2) -> void:
 	# (the world is still setting up its children: the landing and the ship go in a moment later)
 	_build_world.call_deferred()
 
-# The landing and the ship go in where the dock was planned on the coast (WaterMap.dock_plan, made when the map was: DockPlanner): the quay, the marker with the landing steps, and the
-# ship, which sails the ocean route.
+# The actors go in (the landing marker, the ship, the markers, the rowboat); then they are set to the way ships come: to the PIER (WaterMap.dock_plan: the old generated boardwalk of the fixed start, or a
+# pier that stood from the start) or, with none, to ANCHOR offshore near the landing point (the player's own ship and rowboat, voyage.gd, are separate vessels).
 func _build_world() -> void:
-	var plan: Dictionary = WaterMap.dock_plan
-	if plan.is_empty() or not bool(plan.get("ok", false)):
-		push_warning("ShipManager: the map has no dock plan, so no ship will come")
-		return
 	landing = ShipLanding.new()
 	landing.name = "ShipLanding"
-	landing.board_pos = plan["board_point"]
-	landing.position = plan["board_point"]
-	landing.land_pos = plan["land_point"]
 	_world.add_child(landing)
-	gangplank = Gangplank.new()
-	gangplank.setup(plan)
-	_world.add_child(gangplank)
 	ship = Ship.new()
 	ship.name = "Ship"
 	_world.add_child(ship)
@@ -151,12 +170,251 @@ func _build_world() -> void:
 	_boarding_marker = Marker2D.new()
 	_boarding_marker.name = "BoardingPoint"
 	_world.add_child(_boarding_marker)
-	_apply_dock(plan)
+	rowboat = Rowboat.new()
+	_world.add_child(rowboat)
+	var plan: Dictionary = WaterMap.dock_plan
+	if not plan.is_empty() and bool(plan.get("ok", false)):
+		mode = Mode.PIER
+		_use_pier_plan(plan, false)
+	else:
+		mode = Mode.OFFSHORE
+		_use_anchorage()
+		# (a pier that was placed before the world was built (a test, the bug-bash) is taken in now)
+		if pier_node != null and is_instance_valid(pier_node) and pier_node.state == pier_node.State.BUILT:
+			on_pier_built(pier_node)
+		elif _world.get("vessel_state") is Dictionary and not (_world.get("vessel_state") as Dictionary).is_empty() and colony != null:
+			# (a landing the player chose: the friend is held out of the world until he steps ashore beside the player, a moment later)
+			colony.hold_friend = true
+			_friend_steps_ashore.call_deferred()
 	ship.slide = 0.0
-	_add_posts(plan)
 
 var _dock_marker: Marker2D = null
 var _boarding_marker: Marker2D = null
+
+# --- The two ways to lie ------------------------------------------------------------------------------------------------------------
+
+# Set up for a pier: the landing marker at the foot of the gangplank, the gangplank (made the first time), the ship's way to the berth, the posts. `player_pier`: the posts of a one-cell pier.
+func _use_pier_plan(plan: Dictionary, player_pier: bool) -> void:
+	landing.board_pos = plan["board_point"]
+	landing.position = plan["board_point"]
+	landing.land_pos = plan["land_point"]
+	if gangplank == null or not is_instance_valid(gangplank):
+		gangplank = Gangplank.new()
+		gangplank.setup(plan)
+		_world.add_child(gangplank)
+	else:
+		gangplank.setup(plan)
+	_apply_dock(plan)
+	_free_posts()
+	if player_pier:
+		_add_pier_posts(plan)
+	else:
+		_add_posts(plan)
+
+# Set up for anchoring: the ship's way to its anchorage, the landing marker on the beach (people board and step ashore there), the rowboat's way; no gangplank, no posts.
+func _use_anchorage() -> void:
+	if anchorage.is_empty():
+		anchorage = _compute_anchorage()
+	if anchorage.is_empty():
+		# (nowhere clear of the player's ship: the old rule, he is not in the way of a visit that is only drawn)
+		anchorage = _compute_anchorage(false)
+	if anchorage.is_empty():
+		push_warning("ShipManager: no anchorage near the landing point and no pier: no ship will come")
+		return
+	landing.board_pos = anchorage["board"]
+	landing.position = anchorage["board"]
+	landing.land_pos = anchorage["land"]
+	if gangplank != null and is_instance_valid(gangplank):
+		gangplank.queue_free()
+	gangplank = null
+	_free_posts()
+	ship.set_dock(anchorage["route"], anchorage["origin"], 0.0, bool(anchorage["east"]))
+	_dock_marker.position = anchorage["origin"]
+	_boarding_marker.position = anchorage["board"]
+	rowboat.set_route(anchorage["from"], anchorage["to"])
+
+# Where the ship anchors: a hull-sized patch of open sea (DockPlanner.hull_ok) about ANCHOR_CELLS cells off the landing site's beach, in the direction of the sea, with an ocean route out to the
+# edge of the map and a straight run for the rowboat to the beach. {} when there is no landing site (the old fixed start) or no such place.
+func _compute_anchorage(avoid_player_ship: bool = true) -> Dictionary:
+	var site: Dictionary = WaterMap.landing_site
+	if site.is_empty():
+		return {}
+	var shore: Vector2i = site["cell"]
+	var sea: Vector2i = site["sea"]
+	var shore_c: Vector2 = (Vector2(shore) + Vector2(0.5, 0.5)) * 32.0
+	var beach_water: Vector2 = shore_c + Vector2(sea) * 24.0
+	var target: Vector2 = shore_c + Vector2(sea) * float(ANCHOR_CELLS) * 32.0
+	var base := Vector2i(floori(target.x / 32.0), roundi(target.y / 32.0) - 1)
+	var best_d: float = INF
+	var best: Dictionary = {}
+	for dy in range(-6, 7):
+		for dx in range(-6, 7):
+			var c: Vector2i = base + Vector2i(dx, dy)
+			var centre: Vector2 = DockPlanner._hull_centre(c)
+			var d: float = centre.distance_to(target)
+			if d >= best_d or not DockPlanner.hull_ok(c) or not _boat_line_ok(centre, beach_water):
+				continue
+			# (not on top of the player's own ship)
+			if avoid_player_ship and Voyage.instance != null and is_instance_valid(Voyage.instance.ship) and Voyage.instance.ship.pos.distance_to(centre) < 6.0 * 32.0:
+				continue
+			var path: Array[Vector2i] = DockPlanner._ocean_route(c)
+			if path.is_empty():
+				continue
+			var points := PackedVector2Array()
+			for cell in path:
+				points.append(DockPlanner._hull_centre(cell))
+			points = DockPlanner._pull_straight(points)
+			best_d = d
+			var origin: Vector2 = centre + Vector2(0.0, 20.0)
+			best = {"slot": c, "centre": centre, "route": points, "origin": origin, "east": DockPlanner.route_faces_east(points),
+				"board": shore_c + Vector2(sea) * 4.0, "land": WaterMap.landing_point(shore_c), "from": origin + Vector2(0.0, 2.0), "to": beach_water}
+	# (the boat's beach is a little way along the shore from the player's beached rowboat)
+	if not best.is_empty() and Voyage.instance != null and is_instance_valid(Voyage.instance.boat) and Voyage.instance.boat_state == Voyage.Boat.BEACHED:
+		var tangent: Vector2 = Vector2(LandingSites.tangent(sea))
+		if (best["to"] as Vector2).distance_to(Voyage.instance.boat.pos) < 48.0:
+			best["to"] = (best["to"] as Vector2) + tangent * 56.0
+	return best
+
+# Is the straight way for the boat from the ship to the beach all sea (but its last few pixels, on the sand)?
+func _boat_line_ok(a: Vector2, b: Vector2) -> bool:
+	var length: float = a.distance_to(b)
+	var steps: int = maxi(1, int(ceil(length / 8.0)))
+	for k in steps:
+		if not WaterMap.is_ocean(WaterMap.tile_of(a.lerp(b, float(k) / float(steps)))):
+			return false
+	return true
+
+func _free_posts() -> void:
+	for p in _posts:
+		if is_instance_valid(p):
+			p.queue_free()
+	_posts.clear()
+
+# Mooring posts of a PLAYER pier (one cell wide): two at the tip's corners that face the land and two flanking the root.
+func _add_pier_posts(plan: Dictionary) -> void:
+	var land: Vector2i = plan["land_cell"]
+	var dir: int = int(plan["dir"])
+	var tip: Vector2i = plan["tip_cell"]
+	var tile: float = 32.0
+	var head_y: float = (float(tip.y) + (1.0 if dir < 0 else 0.0)) * tile - (5.0 if dir < 0 else -5.0)
+	var root_y: float = (float(land.y) + (0.0 if dir < 0 else 1.0)) * tile + (-3.0 if dir < 0 else 3.0)
+	var spots: Array[Vector2] = [
+		Vector2(float(tip.x) * tile + 4.0, head_y), Vector2(float(tip.x) * tile + tile - 4.0, head_y),
+		Vector2(float(land.x) * tile + 4.0, root_y), Vector2(float(land.x) * tile + tile - 4.0, root_y),
+	]
+	var n: int = 0
+	for at in spots:
+		var post := PierPost.new()
+		n += 1
+		post.name = "PierPost%d" % n
+		post.position = at
+		_world.add_child(post)
+		_posts.append(post)
+
+# --- The player's pier: ships dock at it once it stands; without it they anchor ---------------------------------------------------------
+
+func on_pier_built(pier: Node2D) -> void:
+	pier_node = pier
+	if ship == null or not is_instance_valid(ship):
+		return
+	var anchor: Variant = _world.get("hull_anchor")
+	var dock: Dictionary = DockPlanner.dock_data(anchor if anchor != null else Vector2(62.0, 84.0))
+	var plan: Dictionary = DockPlanner.replan(pier.pier_shore, pier.pier_dir, pier.pier_length, dock)
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if not bool(plan.get("ok", false)):
+		push_warning("ShipManager: the pier cannot take a ship (no berth off its end)")
+		if hud != null:
+			hud.say("No ship could lie off this pier.")
+		return
+	var boarding_offset: Variant = _world.get("boarding_offset")
+	plan["board_point"] = plan["board_point"] + (boarding_offset if boarding_offset != null else Vector2.ZERO)
+	var dock_offset: Variant = _world.get("ship_dock_offset")
+	plan["ship_offset"] = dock_offset if dock_offset != null else Vector2.ZERO
+	if state == State.AWAY:
+		_switch_to_pier(plan)
+	else:
+		# (a ship is here at anchor now: the next one docks)
+		_pending_plan = plan
+	if hud != null:
+		hud.say("The pier is finished: ships can dock there now.")
+
+func _switch_to_pier(plan: Dictionary) -> void:
+	WaterMap.dock_plan = plan
+	WaterMap.set_gangplank_cells(plan["gangplank_cells"])
+	mode = Mode.PIER
+	_use_pier_plan(plan, true)
+
+func on_pier_removed(pier: Node2D) -> void:
+	if pier_node == pier:
+		pier_node = null
+	_pending_plan = {}
+	if ship == null or not is_instance_valid(ship) or landing == null or not is_instance_valid(landing):
+		return
+	WaterMap.set_gangplank(false)
+	WaterMap.dock_plan = {}
+	WaterMap.set_gangplank_cells([] as Array[Vector2i])
+	mode = Mode.OFFSHORE
+	_use_anchorage()
+	if state != State.AWAY:
+		# (a ship was at the pier when it went: it is at anchor now, and the boat is ashore)
+		visit_ready = true
+		boat_ashore = true
+
+# --- The rowboat, and the friend ashore ------------------------------------------------------------------------------------------------------
+
+# Where the rowboat is, from the clock: out from the ship (BOAT_ROW_SECONDS), at the beach, back to the ship before the ship sails; aboard (out of sight) otherwise.
+func _boat_progress(now: float, base_dock_len: float) -> void:
+	if rowboat == null or mode != Mode.OFFSHORE:
+		if rowboat != null and mode != Mode.OFFSHORE:
+			rowboat.set_progress(0.0, false)
+		return
+	if state != State.DOCKED:
+		rowboat.set_progress(0.0, false)
+		boat_ashore = false
+		return
+	var bt: float = now - arrived_at - slide_clock_seconds
+	if bt < BOAT_ROW_SECONDS:
+		rowboat.set_progress(bt / BOAT_ROW_SECONDS, bt > 0.0, false)
+		boat_ashore = false
+	elif bt < base_dock_len:
+		rowboat.set_progress(1.0, true, false)
+		boat_ashore = visit_ready
+	else:
+		var back: float = 1.0 - (bt - base_dock_len) / BOAT_ROW_SECONDS
+		rowboat.set_progress(back, back > 0.0, true)
+		boat_ashore = false
+
+# A landing the player chose: the friend steps ashore beside the player (the rowboat's other passenger), with a short line.
+func _friend_steps_ashore() -> void:
+	if colony == null:
+		return
+	var player: Node2D = _world.get_node_or_null("MainCharacter") as Node2D
+	var target: Vector2 = Vector2.INF
+	if player != null:
+		var GroundPlacement = load("res://scripts/ground_placement.gd")
+		var want: Vector2 = player.position + Vector2(-22.0, 4.0)
+		var spot: Vector2 = GroundPlacement.find_free_ground_near(get_tree(), want, Vector2(14, 10), GroundPlacement.MAP, 64.0)
+		target = spot if spot != Vector2.INF else want
+		colony.friend_start = target
+		# he steps out of the rowboat at the beach where the player did and walks up beside him
+		var state: Variant = _world.get("vessel_state")
+		if state is Dictionary and (state as Dictionary).has("shore"):
+			var shore_c: Vector2 = (Vector2(state["shore"]) + Vector2(0.5, 0.5)) * 32.0
+			var from: Vector2 = GroundPlacement.find_free_ground_near(get_tree(), shore_c + (shore_c - player.position).normalized() * 6.0, Vector2(14, 10), GroundPlacement.MAP, 48.0)
+			if from != Vector2.INF:
+				colony.friend_start = from
+	colony.hold_friend = false
+	colony.land_held_friend()
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if not colony.colonists.is_empty() and target != Vector2.INF and colony.friend_start.distance_to(target) > 4.0:
+		colony.colonists[0].walk_off_ship(target)
+	if not colony.colonists.is_empty():
+		friend_line = "%s steps ashore: \"Solid ground at last. Where shall we begin?\"" % String(colony.colonists[0].display_name)
+		# (the first foot on the spare land: the friend is Frightened for a day)
+		if colony.colonists[0].fear.start():
+			friend_line = "%s steps ashore, too frightened to work today. Give them a day." % String(colony.colonists[0].display_name)
+		if hud != null:
+			hud.say(friend_line)
 
 # The ship goes where the plan docks it (DockPlanner: computed from the gangplank's length and the hull anchor); the markers that show where things are in the running scene's tree
 # (the ship's resting place, the deck point where people step between the gangplank and the ship) follow.
@@ -212,6 +470,7 @@ func _add_posts(plan: Dictionary) -> void:
 		post.name = "PierPost%d" % n
 		post.position = at
 		_world.add_child(post)
+		_posts.append(post)
 
 func _clock() -> Node:
 	return get_tree().get_first_node_in_group("game_clock")
@@ -232,7 +491,15 @@ func _day_length() -> float:
 
 # Fully alongside: the letter is here, settlers land, colonists may board and the reply may still be written.
 func is_docked() -> bool:
-	return state == State.DOCKED
+	return state == State.DOCKED and (mode == Mode.PIER or boat_ashore)
+
+# Heavy goods (a later feature: crates of tools and machinery) can only come where a ship docks: never by the rowboat.
+func heavy_goods_possible() -> bool:
+	return mode == Mode.PIER
+
+# A ship is at the pier now (it cannot be taken down).
+func pier_in_use() -> bool:
+	return mode == Mode.PIER and state != State.AWAY and pier_node != null and is_instance_valid(pier_node)
 
 func board_point() -> Vector2:
 	return landing.board_point() if landing != null else Vector2.ZERO
@@ -253,17 +520,22 @@ func days_until_arrival() -> int:
 
 # The hint under the clock.
 func hint_text() -> String:
+	var offshore: bool = mode == Mode.OFFSHORE
 	match state:
 		State.ARRIVING:
-			return "Ship arriving"
+			return "Ship arriving: no pier, it will anchor offshore" if offshore else "Ship arriving"
 		State.DOCKED:
+			if offshore and not visit_ready:
+				return "Ship at anchor: the rowboat is coming (no pier)"
 			if reply_is_sent:
-				return "Ship docked: reply sent (%d)" % reply
-			return "Reply before the ship sails"
+				return ("Ship at anchor: reply sent (%d)" if offshore else "Ship docked: reply sent (%d)") % reply
+			return "Reply before the rowboat leaves" if offshore else "Reply before the ship sails"
 		State.DEPARTING:
 			return "Ship sailing"
 	var d: int = days_until_arrival()
 	var text: String = "Ship in %d day%s" % [d, "" if d == 1 else "s"] if d > 0 else "Ship today"
+	if offshore and WaterMap.dock_plan.is_empty():
+		text += " (no pier: rowboat only)"
 	if letters.size() > 0 and agreed > 0:
 		text += " (bringing %d)" % agreed
 	return text
@@ -273,7 +545,7 @@ func current_letter() -> Dictionary:
 
 # Whether the reply can still be changed: only while the ship is docked and nothing has been sent.
 func can_reply() -> bool:
-	return state == State.DOCKED and not reply_is_sent and offer > 0
+	return state == State.DOCKED and visit_ready and not reply_is_sent and offer > 0 and (mode == Mode.PIER or boat_ashore)
 
 # --- The reply ---------------------------------------------------------------------------------------------------------------------
 
@@ -308,12 +580,22 @@ func _process(delta: float) -> void:
 			next_arrival = _seconds_of_day(first_ship_day, clock)
 	var now: float = clock.total_seconds()
 	var dl: float = clock.day_length
-	var dock_len: float = dl * dock_days
+	var base_dock_len: float = dl * dock_days
+	# (an anchored visit lasts as long as a docked one, and the rowboat's last trip back to the ship takes BOAT_ROW_SECONDS more)
+	var dock_len: float = base_dock_len + (BOAT_ROW_SECONDS if mode == Mode.OFFSHORE else 0.0)
 	_gangplank_step(now, delta)
 	match state:
 		State.AWAY:
 			if now >= next_arrival:
-				_arrive(next_arrival)
+				if _berth_blocked():
+					if not _berth_hint_said:
+						_berth_hint_said = true
+						var hud: Node = get_tree().get_first_node_in_group("hud")
+						if hud != null:
+							hud.say("Your ship is in the berth: the supply ship waits outside.")
+				else:
+					_berth_hint_said = false
+					_arrive(next_arrival)
 		State.ARRIVING:
 			pass
 		State.DOCKED:
@@ -325,6 +607,8 @@ func _process(delta: float) -> void:
 		var t: float = now - arrived_at
 		if state == State.ARRIVING and t >= slide_clock_seconds:
 			_dock()
+		if state == State.DOCKED and mode == Mode.OFFSHORE and not visit_ready and t - slide_clock_seconds >= BOAT_ROW_SECONDS:
+			_boat_arrives()
 		if state == State.DOCKED and t >= slide_clock_seconds + dock_len:
 			_depart()
 		if state == State.DEPARTING and t >= slide_clock_seconds * 2.0 + dock_len:
@@ -338,9 +622,41 @@ func _process(delta: float) -> void:
 		ship.slide = 1.0 - (now - arrived_at - slide_clock_seconds - dock_len) / slide_clock_seconds
 	else:
 		ship.slide = 0.0
+	_boat_progress(now, base_dock_len)
 	_tick_landing(delta)
 
+# The player's own ship lies in the pier's berth: the scheduled ship cannot dock (it waits until the berth is free).
+func _berth_blocked() -> bool:
+	var plan: Dictionary = WaterMap.dock_plan
+	return Voyage.instance != null and Voyage.instance.blocks_berth() and not plan.is_empty() and bool(plan.get("ok", false))
+
 func _arrive(at: float) -> void:
+	# the way it comes this time: to the pier when there is one that can take a ship, else to anchor
+	var plan: Dictionary = WaterMap.dock_plan
+	if not plan.is_empty() and bool(plan.get("ok", false)):
+		if mode != Mode.PIER or gangplank == null:
+			mode = Mode.PIER
+			_use_pier_plan(plan, pier_node != null)
+	else:
+		if mode != Mode.OFFSHORE or anchorage.is_empty():
+			mode = Mode.OFFSHORE
+			_use_anchorage()
+		elif Voyage.instance != null:
+			# (the player's ship may lie where it anchored last time: the anchorage is worked out again)
+			anchorage = {}
+			_use_anchorage()
+	if mode == Mode.OFFSHORE:
+		visit_ready = false
+		boat_ashore = false
+		offer = 0
+		offshore_visits += 1
+		if not pier_hint_said:
+			pier_hint_said = true
+			var hud: Node = get_tree().get_first_node_in_group("hud")
+			if hud != null:
+				hud.say("The captain cannot dock without a pier. Build one from the Harbour tab (B) and ships can dock and bring more people.")
+	else:
+		visit_ready = true
 	state = State.ARRIVING
 	arrived_at = at
 	ships_arrived += 1
@@ -349,9 +665,26 @@ func _arrive(at: float) -> void:
 
 func _dock() -> void:
 	state = State.DOCKED
+	if mode == Mode.OFFSHORE:
+		# (at anchor: the letter, the supplies and the settler come ashore with the rowboat: _boat_arrives)
+		return
+	visit_ready = true
 	_deliver_letter()
 	_drop_supplies(supplies_last)
 	_to_land = agreed_people.duplicate()
+	_land_timer = 0.0
+	ship_docked.emit(current_letter())
+	letter_waiting = true
+	AudioManager.play_ui("letter_chime")
+
+# The rowboat touches the beach: the letter is read, the supplies are put on the beach, the one settler (BOAT_BATCH_LIMIT) steps out.
+func _boat_arrives() -> void:
+	visit_ready = true
+	boat_ashore = true
+	_deliver_letter()
+	_drop_supplies(supplies_last)
+	# (the rowboat brings nobody until a free house exists)
+	_to_land = agreed_people.slice(0, BOAT_BATCH_LIMIT) if colony != null and colony.free_houses() > 0 else []
 	_land_timer = 0.0
 	ship_docked.emit(current_letter())
 	letter_waiting = true
@@ -384,6 +717,11 @@ func _gone() -> void:
 	while next_arrival <= _now() and ship_interval_days > 0:
 		next_arrival += float(ship_interval_days) * _day_length()
 	reply_is_sent = false
+	boat_ashore = false
+	# (a pier finished while the ship lay at anchor takes the next one)
+	if not _pending_plan.is_empty():
+		_switch_to_pier(_pending_plan)
+		_pending_plan = {}
 	ship_gone.emit()
 
 # --- The letter --------------------------------------------------------------------------------------------------------------------
@@ -393,6 +731,9 @@ func _deliver_letter() -> void:
 	var n: int = living_count()
 	var first: bool = ships_arrived == 1
 	offer = first_offer if first else offer_for(n)
+	if mode == Mode.OFFSHORE:
+		# (the rowboat takes one passenger at most)
+		offer = mini(offer, BOAT_BATCH_LIMIT)
 	offer_people = []
 	for i in offer:
 		offer_people.append(SettlerData.random_background(rng))
@@ -413,17 +754,28 @@ func _deliver_letter() -> void:
 		arrived_text = String(_text.get("arrived_none", "Nobody came on this ship."))
 	else:
 		arrived_text = String(_text.get("arrived_some", "On this ship came {who}.")).replace("{who}", SettlerData.people_text(agreed_people))
+		# (only when somebody does come ashore: at anchor with no free house nobody does)
+		if not ColonistFear.disabled() and (mode != Mode.OFFSHORE or (colony != null and colony.free_houses() > 0)):
+			arrived_text += " " + String(_text.get("afraid_line", "They are afraid to step onto this land. Give them a day."))
 	var supplies_line: String = supplies_text(supplies_last)
 	if not template.contains("{supplies}") and supplies_line != "":
 		# (a letter without the {supplies} place gets the sentence before its sign-off, else at the end)
 		var sign_off: String = "\n\nYours"
 		template = template.replace(sign_off, "\n\n{supplies}" + sign_off) if template.contains(sign_off) else template + "\n\n{supplies}"
-	var body: String = template.replace("{supplies}", supplies_line).replace("{offer}", _number_word(offer)).replace("{people}", SettlerData.people_text(offer_people)).replace("{arrived}", arrived_text).replace("{sender}", sender).replace("{day}", str(clock.day))
+	var offshore_line: String = ""
+	if mode == Mode.OFFSHORE:
+		offshore_line = String(_text.get("offshore_line", "The captain cannot dock without a pier, so only a rowboat comes ashore: it carries one passenger at most and nothing heavy. A pier would let the ship dock and bring more."))
+		# (with no free house nobody can come ashore: the letter says so)
+		if colony != null and colony.free_houses() <= 0:
+			offshore_line += " " + String(_text.get("no_house_line", "There is no free house for anyone to live in, so nobody will come ashore this time: build a house."))
+		var sign_off2: String = "\n\nYours"
+		template = template.replace(sign_off2, "\n\n{offshore}" + sign_off2) if template.contains(sign_off2) else template + "\n\n{offshore}"
+	var body: String = template.replace("{offshore}", offshore_line).replace("{supplies}", supplies_line).replace("{offer}", _number_word(offer)).replace("{people}", SettlerData.people_text(offer_people)).replace("{arrived}", arrived_text).replace("{sender}", sender).replace("{day}", str(clock.day))
 	body = body.replace("  ", " ")
 	var letter: Dictionary = {
 		"id": ships_arrived, "day": clock.day, "sender": sender, "body": body, "offer": offer, "people": offer_people.duplicate(),
 		"reply": -1, "sent": false, "arrived": agreed_people.size(), "no_reply": not last_reply_sent,
-		"supplies": supplies_last.duplicate(true),
+		"supplies": supplies_last.duplicate(true), "offshore": mode == Mode.OFFSHORE,
 	}
 	letters.append(letter)
 	while letters.size() > letters_kept:
@@ -535,6 +887,8 @@ func _gangplank_step(now: float, delta: float) -> void:
 func _tick_landing(delta: float) -> void:
 	if _to_land.is_empty() or state != State.DOCKED or (gangplank != null and not gangplank.is_open()):
 		return
+	if mode == Mode.OFFSHORE and not boat_ashore:
+		return
 	_land_timer -= delta
 	if _land_timer > 0.0:
 		return
@@ -565,12 +919,16 @@ func _report_beds() -> void:
 		return
 	var hud: Node = get_tree().get_first_node_in_group("hud")
 	var beds: int = colony.total_beds()
+	# (the arrival message stays up with the bed count under it)
+	var note: String = colony.arrival_note
+	colony.arrival_note = ""
 	if colony.colonists.size() > beds and hud != null:
-		hud.say("%d colonists, %d bed%s" % [colony.colonists.size(), beds, "" if beds == 1 else "s"])
+		var count: String = "%d colonists, %d bed%s" % [colony.colonists.size(), beds, "" if beds == 1 else "s"]
+		hud.say(count if note == "" else note + "\n" + count)
 
 # A colonist walked up the gangway: the ship takes him. (His hands are empty and his claims are gone: the order AI did that before he got here.)
 func board(colonist: Node) -> void:
-	if state != State.DOCKED or colonist == null or not is_instance_valid(colonist) or colonist.dead:
+	if not is_docked() or colonist == null or not is_instance_valid(colonist) or colonist.dead:
 		return
 	var who: String = colonist.display_name
 	passengers_total += 1

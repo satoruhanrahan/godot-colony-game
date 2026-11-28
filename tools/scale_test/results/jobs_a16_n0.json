@@ -1,0 +1,165 @@
+{
+ "name": "jobs_a16_n0",
+ "task": "jobs",
+ "area": 16,
+ "n": 0,
+ "mode": "headless",
+ "seconds": 18.9,
+ "ok": true,
+ "script_errors": 0,
+ "first_errors": [],
+ "timed_out": false,
+ "launcher": [
+  "   at: cleanup (core/object/object.cpp:2536)",
+  "exit 0 after 18 s; output in C:\\Users\\Sator\\AppData\\Local\\Temp\\colony_scale\\out\\jobs_a16_n0",
+  "processes: 1 started here, 0 of them still running",
+  "  your editor (left alone): 22768"
+ ],
+ "data": {
+  "area": 16,
+  "counts": {
+   "berry_bushes": 449,
+   "boulders": 156,
+   "build_blockers": 161,
+   "cells": 23104,
+   "clay_deposits": 22,
+   "grass_patches": 539,
+   "ground_items": 903,
+   "land_cells": 17028,
+   "land_square": 134,
+   "map": "152x152",
+   "nodes": 5860,
+   "objects": 9434,
+   "rocky_mounds": 1,
+   "trees": 485
+  },
+  "display": "headless",
+  "enter_tree_ms": 1441.166,
+  "first_frames_ms": 3835.365,
+  "instantiate_ms": 6.498,
+  "job_board": {
+   "blueprints": 0,
+   "frame_idle": {
+    "frame_ms": 42.68,
+    "frames": 60,
+    "timed": {
+     "held_item_guard._process": [
+      0.1601,
+      1.0
+     ],
+     "hover_names._process": [
+      1.5439,
+      1.0
+     ],
+     "interaction._process": [
+      8.5645,
+      1.0
+     ],
+     "tree_blocker._process": [
+      0.4287,
+      485.0
+     ],
+     "water_layer._ambient": [
+      10.1643,
+      1.0
+     ],
+     "water_layer._draw": [
+      1.501,
+      0.07
+     ],
+     "water_layer._ocean_ambient": [
+      16.5845,
+      1.0
+     ],
+     "water_layer._process": [
+      26.7585,
+      1.0
+     ]
+    }
+   },
+   "frame_marked": {
+    "frame_ms": 42.74,
+    "frames": 60,
+    "timed": {
+     "held_item_guard._process": [
+      0.6365,
+      1.0
+     ],
+     "hover_names._process": [
+      1.509,
+      1.0
+     ],
+     "interaction._process": [
+      8.1553,
+      1.0
+     ],
+     "tree_blocker._process": [
+      0.4432,
+      485.0
+     ],
+     "water_layer._ambient": [
+      10.2338,
+      1.0
+     ],
+     "water_layer._draw": [
+      1.091,
+      0.05
+     ],
+     "water_layer._ocean_ambient": [
+      16.8539,
+      1.0
+     ],
+     "water_layer._process": [
+      27.098,
+      1.0
+     ]
+    }
+   },
+   "jobs": 0,
+   "large_stones": 0,
+   "plank_piles": 1,
+   "scans": {
+    "build task": {
+     "max_ms": 0.02,
+     "median_ms": 0.011,
+     "picked": "-",
+     "reps": 40
+    },
+    "builder role": {
+     "max_ms": 0.054,
+     "median_ms": 0.028,
+     "picked": "Building Pit Saw",
+     "reps": 40
+    },
+    "chop task": {
+     "max_ms": 0.131,
+     "median_ms": 0.011,
+     "picked": "-",
+     "reps": 40
+    },
+    "hauler role": {
+     "max_ms": 2.079,
+     "median_ms": 1.399,
+     "picked": "Fetching iron ingot",
+     "reps": 40
+    },
+    "lumberjack role": {
+     "max_ms": 0.632,
+     "median_ms": 0.344,
+     "picked": "Chopping a tree",
+     "reps": 40
+    },
+    "nothing to do": {
+     "max_ms": 0.036,
+     "median_ms": 0.006,
+     "picked": "-",
+     "reps": 40
+    }
+   },
+   "trees_now": 485
+  },
+  "n": 0,
+  "spawn_ms": 0.048,
+  "task": "jobs"
+ }
+}

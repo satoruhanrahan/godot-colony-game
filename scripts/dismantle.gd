@@ -104,6 +104,9 @@ static func materials(node) -> Dictionary:
 		"building":
 			var n: int = node.plank_cost if node.state == node.State.BUILT else node.planks_ready
 			var items: Dictionary = node.materials_cost.duplicate() if node.state == node.State.BUILT else node.materials_ready.duplicate()
+			# (a pier's logs are driven into the seabed for good: only its planks come back)
+			if node.is_pier():
+				items = {}
 			return {"planks": n, "blades": 0, "items": items}
 		"pit":
 			return {"planks": node.planks_delivered, "blades": node.blades_delivered}
@@ -143,6 +146,13 @@ static func block_reason(tree: SceneTree, node, who) -> String:
 		"building":
 			if node.claimed_by != null and node.claimed_by != who:
 				return IN_USE
+			if node.is_pier() and node.state == node.State.BUILT:
+				var sm: Node = tree.get_first_node_in_group("ship_manager")
+				if sm != null and sm.has_method("pier_in_use") and sm.pier_in_use():
+					return "A ship is at the pier."
+				for p in tree.get_nodes_in_group("colonists") + tree.get_nodes_in_group("player"):
+					if is_instance_valid(p) and p is Node2D and p.visible and node.footprint_rect().grow(2.0).has_point(p.global_position):
+						return "Someone is on the pier."
 			if someone_inside(tree, node):
 				return IN_USE
 			if node.planks_reserved > 0:
@@ -338,11 +348,14 @@ static func _drop(tree: SceneTree, parent: Node, rect: Rect2, amounts: Dictionar
 		var near: Vector2 = corners[i % corners.size()]
 		PlankPiles.spawn_blade(parent, PlankPiles.free_spot(tree, near, map_rect, near))
 		i += 1
-	# Materials (branches, flat stones) come back as items.
+	# Materials (branches, flat stones) come back as items; logs lie down as logs.
 	for kind in amounts.get("items", {}):
 		for n in int(amounts["items"][kind]):
 			var near_i: Vector2 = corners[i % corners.size()]
-			Items.put(tree, parent, StringName(kind), near_i, map_rect)
+			if StringName(kind) == &"log":
+				load("res://scripts/logistics.gd").spawn_loose_log(parent, near_i)
+			else:
+				Items.put(tree, parent, StringName(kind), near_i, map_rect)
 			i += 1
 	# Bedding comes back as bundles (each with its own age).
 	for age in amounts.get("bundles", []):

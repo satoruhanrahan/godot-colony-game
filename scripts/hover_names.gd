@@ -48,6 +48,11 @@ static func name_of(node: Node, tree: SceneTree) -> String:
 		return ToolWear.label(&"shovel", "Shovel", node.durability)
 	if node.is_in_group("axes"):
 		return ToolWear.label(&"axe", "Axe", node.durability)
+	if node.is_in_group("rocky_mounds"):
+		# (with a blueprint on it, the blueprint names what is there: "Mine entrance (blueprint)", blueprint_text.gd)
+		return "" if load("res://scripts/mine_site.gd").site_at(tree, node.cell) != null else node.readout()
+	if node.is_in_group("mine_entrances"):
+		return node.readout()
 	if node.is_in_group("forges") or node.is_in_group("boulders") or node.is_in_group("clay_deposits") or node.is_in_group("clay_pits") or node.is_in_group("fire_works"):
 		return node.readout()
 	if node.is_in_group("large_stones"):
@@ -129,7 +134,7 @@ static func hovered(tree: SceneTree, point: Vector2, player: Node, skip_pickups:
 		if text != "" and rect.has_point(point) and (best.is_empty() or rect.end.y > best["rect"].end.y):
 			best["text"] = text
 			best["rect"] = rect
-	for group in ["ground_items", "hammers", "shovels", "axes", "saw_blades", "plank_piles", "bundle_piles", "baskets", "dough_boards", "tables", "toolboxes", "forges", "boulders", "large_stones", "clay_deposits", "clay_pits", "fire_works"]:
+	for group in ["ground_items", "hammers", "shovels", "axes", "saw_blades", "plank_piles", "bundle_piles", "baskets", "dough_boards", "tables", "toolboxes", "forges", "boulders", "rocky_mounds", "mine_entrances", "large_stones", "clay_deposits", "clay_pits", "fire_works"]:
 		# (Pickups name themselves only as THE target: see Interaction.)
 		if skip_pickups and group in ["ground_items", "hammers", "shovels", "axes", "saw_blades", "plank_piles", "bundle_piles", "baskets", "dough_boards"]:
 			continue

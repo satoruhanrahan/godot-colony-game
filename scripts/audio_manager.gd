@@ -16,6 +16,7 @@ extends Node
 #  - Looping sounds (the saw) are started with play_loop and steered with update_loop / stop_loop.
 #  - Sounds follow real time, not the clock-speed multiplier (the pitch and timing come from what is played).
 
+const RunMode = preload("res://scripts/run_mode.gd")
 const AUDIO_DIR: String = "res://audio/"
 const EXTENSIONS: Array[String] = [".wav", ".ogg", ".mp3"]
 
@@ -56,6 +57,8 @@ var _ui_player: AudioStreamPlayer
 var log: Array = []
 
 func _ready() -> void:
+	# (first thing: a quiet test run is muted before any sound can play)
+	RunMode.apply(get_window())
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_master = AudioServer.get_bus_index("Master")
 	_sfx = AudioServer.get_bus_index("SFX")
@@ -140,7 +143,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func set_muted(value: bool) -> void:
 	muted = value
-	AudioServer.set_bus_mute(_master, muted)
+	AudioServer.set_bus_mute(_master, muted or RunMode.quiet())
 
 func _find_stream(path_base: String) -> AudioStream:
 	for ext in EXTENSIONS:

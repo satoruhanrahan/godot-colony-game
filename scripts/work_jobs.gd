@@ -278,7 +278,7 @@ class ChopJob extends WorkJob:
 		dest = Logistics.log_destination(c.get_tree(), c.position, prefer_storage)
 		if dest.is_empty() and not _log_claimed:
 			return give_up("nowhere", "Nowhere to store it.", tree_node)
-		# A log needs both hands: the tool goes back in the toolbox first (he fetches it again for the next tree).
+		# A log needs both hands: the tool is set down first (he picks it up again for the next tree).
 		if not _attached and ai.free_hands(self, delta) != 1:
 			return false
 		if not _log_claimed:
@@ -595,8 +595,13 @@ class HaulItemJob extends WorkJob:
 						ai.drop_carry()
 						return give_up("nowhere", "Nowhere to store it.")
 				if walk(dest["door"].round(), delta):
-					c.set_body_visible(&"job", false)
-					_timer = 0.7
+					# (into a building he goes, out of sight; at a crate in the open he stands by it and lifts the lid)
+					if dest.get("outdoor", false):
+						dest["node"].open_lid()
+						_timer = 0.4
+					else:
+						c.set_body_visible(&"job", false)
+						_timer = 0.7
 					phase = "inside"
 				elif unreachable:
 					return give_up_unreachable(dest["node"], "crate")
@@ -642,6 +647,12 @@ class BuildJob extends WorkJob:
 	var _stone: Node2D = null
 	var _stone_pick: Vector2 = Vector2.INF
 	var _stone_attached: bool = false
+	# A LOG he is fetching / dragging to the blueprint (the pier lists logs): the tree it lies from (null for one taken out of Storage), the Storage, the log itself, where he ties on.
+	var _log_tree: Node2D = null
+	var _log_store: Node2D = null
+	var _log_trunk: Node2D = null
+	var _log_pick: Vector2 = Vector2.INF
+	var _log_attached: bool = false
 	var _box_reserved: Node2D = null
 	var _spot: Vector2 = Vector2.INF
 	var _arrived: bool = false
@@ -711,7 +722,11 @@ class BuildJob extends WorkJob:
 	func primary_tool() -> StringName:
 		if bp == null or not is_instance_valid(bp):
 			return &""
-		return WorkActions.tool_of(&"dig" if bp.needs_digging() else &"hammer")
+		return WorkActions.tool_of(_dig_kind() if bp.needs_digging() else &"hammer")
+
+	# What the digging of this blueprint is (the pit saw's hole: the shovel; the mine entrance: the pickaxe).
+	func _dig_kind() -> StringName:
+		return bp.dig_kind() if bp != null and is_instance_valid(bp) and bp.has_method("dig_kind") else &"dig"
 
 	# "Building a wooden bed in the House": a blueprint in a room says where it is.
 	func describe() -> String:
@@ -731,6 +746,8 @@ class BuildJob extends WorkJob:
 				return "Bringing %s to %s%s%s" % [String(_need_kind).replace("_", " ") if _need_kind != &"" else "a plank", name_text, where, suffix()]
 			"stone_take", "stone_deliver":
 				return "Hauling a large stone%s" % suffix()
+			"log_take", "log_deliver":
+				return "Hauling a log to %s%s" % [name_text, suffix()]
 		return "Building %s%s%s" % [name_text, where, suffix()]
 
 	func suffix() -> String:
@@ -757,18 +774,22 @@ class BuildJob extends WorkJob:
 				return _stone_take(delta)
 			"stone_deliver":
 				return _stone_deliver(delta)
+			"log_take":
+				return _log_take(delta)
+			"log_deliver":
+				return _log_deliver(delta)
 		return true
 
 	# The digging of a blueprint that is dug (the pit saw): the shovel, at the digging spot, until the hole is done; then the shovel goes back.
 	func _dig(delta: float) -> bool:
 		if not bp.needs_digging():
-			if ai.tools.holding() and ai.tools.held == WorkActions.tool_of(&"dig") and not ai.tools.put_away(self, delta):
+			if ai.tools.holding() and ai.tools.held == WorkActions.tool_of(_dig_kind()) and not ai.tools.put_away(self, delta):
 				return false
 			phase = "decide"
 			_spot = Vector2.INF
 			new_target()
 			return false
-		var tk: int = ensure_tool(&"dig", delta)
+		var tk: int = ensure_tool(_dig_kind(), delta)
 		if tk == 0:
 			return false
 		if tk == -2:
@@ -787,13 +808,16 @@ class BuildJob extends WorkJob:
 			if walk(_spot, delta):
 				_arrived = true
 				face(bp.global_position)
-				_timer = interval(&"dig")
+				_timer = interval(_dig_kind())
 			elif unreachable:
 				return give_up_unreachable(bp, "blueprint")
 			return false
 		face(bp.global_position)
-		if swing(delta, &"dig"):
+		if swing(delta, _dig_kind()):
 			WorkActions.dig(c.get_tree(), bp)
+			# (the pickaxe wears per finished cell, not per blow: the mine entrance counts as a cell of digging for every 10 blows)
+			if _dig_kind() == &"mining" and bp.dig_count % 10 == 0:
+				ai.tools.wear_by(&"mining", ToolWear.dig_wear())
 		return false
 
 	func _decide() -> bool:
@@ -833,7 +857,24 @@ class BuildJob extends WorkJob:
 					phase = "stone_take"
 					new_target()
 					return false
+				# a LOG is dragged on the rope like a large stone: a loose one, else one out of Storage
+				if StringName(kind) == &"log":
+					if not _find_log():
+						return give_up("materials", "No logs.", bp)
+					_log_pick = Vector2.INF
+					phase = "log_take"
+					new_target()
+					return false
 				var it: Node2D = Logistics.material_source(tree, StringName(kind), c.position)
+				# (nothing lying about: one out of a crate that has it)
+				if it == null:
+					var stocked: Dictionary = Logistics.crate_source(tree, StringName(kind), c.position)
+					if not stocked.is_empty():
+						_need_kind = StringName(kind)
+						src = {"kind": "crate", "node": stocked["node"]}
+						phase = "fetch"
+						new_target()
+						return false
 				# (a saw blade may lie in a toolbox, put there by the Forge or by a person: it is fetched from there like a tool)
 				if it == null and StringName(kind) == &"saw_blade":
 					for box in tree.get_nodes_in_group("toolboxes"):
@@ -862,12 +903,19 @@ class BuildJob extends WorkJob:
 			_drop_reservation()
 			phase = "decide"
 			return false
-		# One thing in the hands at a time: a tool (the hammer, the shovel) goes back to the toolbox before a plank or the blade is taken.
+		# One thing in the hands at a time: a tool is set down before he takes it.
 		if ai.free_hands(self, delta) != 1:
 			return false
 		var stop: Vector2 = node.global_position
 		if src["kind"] == "box":
 			stop = node.interact_point()
+		elif src["kind"] == "crate":
+			var access: Dictionary = Logistics.crate_access(node)
+			if access.is_empty():
+				_drop_reservation()
+				phase = "decide"
+				return false
+			stop = access["door"]
 		elif src["kind"] == "storage":
 			stop = node.global_position + Logistics.STORAGE_STOP_OFFSET
 		elif src["kind"] == "sawmill":
@@ -893,6 +941,10 @@ class BuildJob extends WorkJob:
 						phase = "deliver"
 						new_target()
 						return false
+				"crate":
+					got = node.take_item(_need_kind, 1) > 0
+					if got:
+						node.open_lid()
 				"item":
 					node.remove_from_group("ground_items")
 					node.remove_from_group("saw_blades")
@@ -952,6 +1004,90 @@ class BuildJob extends WorkJob:
 			return give_up_unreachable(bp, "blueprint")
 		return false
 
+	# The nearest loose log (claimed for him), else a log out of the nearest Storage that has one (a log is made of it, as the pit saw job does). False when there is none.
+	func _find_log() -> bool:
+		var tree: SceneTree = c.get_tree()
+		var t: Node2D = Logistics.nearest(Logistics.loose_logs(tree).filter(func(n) -> bool: return not ai.is_skipped(n)), c.position)
+		if t != null:
+			var trunk: Node2D = t.claim_log(c)
+			if trunk != null:
+				_log_tree = t
+				_log_store = null
+				_log_trunk = trunk
+				return true
+		var s: Node2D = Logistics.nearest(tree.get_nodes_in_group("storages").filter(func(st) -> bool: return st.logs_stored > 0), c.position)
+		if s != null and s.take_log():
+			_log_tree = null
+			_log_store = s
+			_log_trunk = Logistics.spawn_storage_log(s, c.get_parent())
+			return true
+		return false
+
+	func _log_take(delta: float) -> bool:
+		if _log_trunk == null or not is_instance_valid(_log_trunk):
+			_log_trunk = null
+			phase = "decide"
+			return false
+		if ai.free_hands(self, delta) != 1:
+			return false
+		if _log_pick == Vector2.INF:
+			_log_pick = ai.dragger.pickup_point(_log_trunk)
+			new_target()
+		if walk(_log_pick, delta):
+			ai.dragger.attach(_log_trunk)
+			_log_attached = true
+			ai.drag_tree = _log_tree
+			c.flip_h = ai.dragger.pickup_away < 0.0
+			phase = "log_deliver"
+			new_target()
+		elif unreachable:
+			_return_log()
+			return give_up_unreachable(bp, "log")
+		return false
+
+	func _log_deliver(delta: float) -> bool:
+		if not ai.dragger.is_dragging():
+			_log_attached = false
+			phase = "decide"
+			return false
+		if walk(_hand_over_spot(), delta):
+			if bp.add_material(&"log"):
+				ai.dragger.release()
+				if _log_tree != null and is_instance_valid(_log_tree):
+					_log_tree.finish_log()
+				elif _log_trunk != null and is_instance_valid(_log_trunk):
+					_log_trunk.queue_free()
+				ai.drag_tree = null
+				AudioManager.play("stone_place", c.position)
+			else:
+				_return_log()
+			_log_attached = false
+			_log_trunk = null
+			_log_tree = null
+			_log_store = null
+			phase = "decide"
+		elif unreachable:
+			_return_log()
+			return give_up_unreachable(bp, "blueprint")
+		return false
+
+	# The log he has (on the rope or only claimed) goes back where it came from: to its tree's place on the ground, or into the Storage.
+	func _return_log() -> void:
+		var trunk: Node2D = _log_trunk
+		if _log_attached and ai.dragger.is_dragging():
+			trunk = ai.dragger.drop()
+			ai.drag_tree = null
+		if trunk != null and is_instance_valid(trunk):
+			if _log_tree != null and is_instance_valid(_log_tree):
+				_log_tree.return_log(trunk)
+			elif _log_store != null and is_instance_valid(_log_store):
+				_log_store.add_log()
+				trunk.queue_free()
+		_log_attached = false
+		_log_trunk = null
+		_log_tree = null
+		_log_store = null
+
 	func _drop_reservation() -> void:
 		if _box_reserved != null and is_instance_valid(_box_reserved):
 			_box_reserved.release_tool(&"saw_blade", c)
@@ -977,6 +1113,9 @@ class BuildJob extends WorkJob:
 	func _hand_over_spot() -> Vector2:
 		if _room != null and is_instance_valid(_room):
 			return _room_spot
+		# (a pier is handed things at its root, on the shore)
+		if bp.has_method("hand_over_spot"):
+			return bp.hand_over_spot()
 		return Logistics.front_spot(bp.global_position).round()
 
 	func _deliver(delta: float) -> bool:
@@ -1046,6 +1185,8 @@ class BuildJob extends WorkJob:
 
 	func release() -> void:
 		_drop_reservation()
+		if _log_trunk != null or _log_attached:
+			_return_log()
 		if _stone_attached and ai.dragger.is_dragging():
 			ai.dragger.drop()
 		_stone_attached = false
@@ -1315,7 +1456,7 @@ class QuarryJob extends WorkJob:
 		if _stone == null or not is_instance_valid(_stone) or _stone.is_queued_for_deletion():
 			_stone = null
 			return true
-		# the pickaxe goes back into the toolbox before the rope goes on (one thing at a time)
+		# the pickaxe is set down before the rope goes on (one thing at a time)
 		var free: int = ai.free_hands(self, delta)
 		if free == 0:
 			return false

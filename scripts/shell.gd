@@ -7,6 +7,10 @@ extends Control
 #
 # Mouse and key events reach the world through the SubViewportContainer (positions are converted back to the 480 x 270
 # view). The world's sounds are positional in that viewport (AudioManager.set_host).
+#
+# A NEW GAME starts on the WATER (voyage.gd): the world is first made as a PREVIEW of the island (GameStart.intro_preview) and the player sails the ship round it, drops anchor, rows the rowboat to a
+# shore and gets off; then the screen fades out, the real world is made again (the same island, the settlement at the shore he chose, his ship at anchor and the rowboat on the beach) and the screen
+# fades in; the game clock and the ship schedule start there. BB_FIXED_START=1 (the bug-bash, the tests) skips the voyage: the world starts at the old fixed spot, as it always did.
 
 const BASE: Vector2i = Vector2i(480, 270)
 
@@ -15,6 +19,9 @@ const BASE: Vector2i = Vector2i(480, 270)
 var container: SubViewportContainer
 var world_viewport: SubViewport
 var world: Node
+# The black fade between the choice and the game.
+var _fade: Node = null
+var _switching: bool = false
 # The whole-number enlargement of the world now.
 var factor: int = 2
 
@@ -41,10 +48,53 @@ func _ready() -> void:
 	container.add_child(world_viewport)
 	Ui.shell = self
 	AudioManager.set_host(world_viewport)
-	world = world_scene.instantiate()
-	world_viewport.add_child(world)
+	_fade = load("res://scripts/screen_fade.gd").new()
+	add_child(_fade)
+	if Voyage.wanted():
+		_start_intro()
+	else:
+		world = world_scene.instantiate()
+		world_viewport.add_child(world)
 	get_tree().root.size_changed.connect(_layout)
 	_layout()
+
+# The island seed the search starts from: ISLAND_SEED when it is set (a repeatable game), else a new one each game. GameStart goes on from it until the island holds the guard rails.
+func _first_seed() -> int:
+	var env: String = OS.get_environment("ISLAND_SEED")
+	if env.is_valid_int():
+		return int(env)
+	return randi_range(1, 99999)
+
+func _start_intro() -> void:
+	world = world_scene.instantiate()
+	world.intro_preview = true
+	world.island_seed = _first_seed()
+	world_viewport.add_child(world)
+	var voyage := Voyage.new()
+	world.add_child(voyage)
+	voyage.landed.connect(_on_landed)
+
+# The player got off at a shore ({} = the old fixed start): fade out, the real world at the site, fade in. `state`: where the ship and the rowboat lie and where he stands (Voyage.get_off).
+func _on_landed(site: Dictionary, state: Dictionary = {}) -> void:
+	if _switching:
+		return
+	_switching = true
+	await _fade.fade_out(0.7)
+	var seed_value: int = int(world.island_seed)
+	var trees: Array = world.intro_trees
+	world.queue_free()
+	world = null
+	await get_tree().process_frame
+	await get_tree().process_frame
+	world = world_scene.instantiate()
+	if not site.is_empty():
+		world.island_seed = seed_value
+		world.landing_site = site
+		world.vessel_state = state
+		world.tree_points_override = trees
+	world_viewport.add_child(world)
+	_switching = false
+	await _fade.fade_in(0.7)
 
 func _exit_tree() -> void:
 	if Ui.shell == self:

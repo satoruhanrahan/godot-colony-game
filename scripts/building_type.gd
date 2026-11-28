@@ -52,6 +52,19 @@ extends Resource
 # The solid base (collision) of the blueprint, when it is not the whole footprint wide and 8 px deep.
 @export var base_size: Vector2 = Vector2.ZERO
 
+# --- The PIER (pier.gd): a blueprint that is not a footprint on the ground but a line of cells from a shore cell out into the sea, its length (pier_min .. pier_max cells) chosen when it is placed.
+# The cost and the time scale with the length: planks_per_cell planks and logs_per_cell logs a cell, time_per_cell seconds (and hits_per_cell hammer blows) a cell.
+@export var pier: bool = false
+@export var pier_min: int = 4
+@export var pier_max: int = 8
+@export var planks_per_cell: int = 2
+@export var logs_per_cell: int = 1
+@export var time_per_cell: float = 5.0
+@export var hits_per_cell: int = 4
+# --- The MINE ENTRANCE blueprint (mine_site.gd): materials hauled, then DUG with the pickaxe (dig_hits blows) instead of hammered.
+@export var mine_site: bool = false
+@export var dig_hits: int = 30
+
 # --- The inside of a building of this type (only buildings you can walk into) ----------------------------------
 # What kind of interior it has ("house", "storage"; empty = none) and its picture (drawn with its top-left at the
 # interior's origin; every number below is in its pixels). door_offset (above) is where people stand outside the
@@ -82,6 +95,9 @@ func cost_items() -> Array:
 	var out: Array = []
 	if cost_type == "planks" and plank_cost > 0:
 		out.append([&"plank", plank_cost])
+	elif pier:
+		out.append([&"plank", planks_per_cell])
+		out.append([&"log", logs_per_cell])
 	elif cost_type == "digging":
 		out.append([&"plank", 2])
 		out.append([&"blade", 1])

@@ -302,6 +302,8 @@ class CookJob extends WorkJobs.WorkJob:
 	var _item: StringName = &""
 	var _src: Dictionary = {}
 	var _hidden: bool = false
+	# Standing at the crate he is taking from (in it, out of sight, or beside one in the open).
+	var _at_crate: bool = false
 	var _door: Vector2 = Vector2.INF
 	var _key: String = ""
 	var _stage: String = ""
@@ -422,6 +424,7 @@ class CookJob extends WorkJobs.WorkJob:
 		return walk(point, delta)
 
 	func _come_out() -> void:
+		_at_crate = false
 		if _hidden:
 			c.set_body_visible(&"job", true)
 			if _door != Vector2.INF:
@@ -539,7 +542,7 @@ class CookJob extends WorkJobs.WorkJob:
 			if it.kind == _item and not it.is_queued_for_deletion() and it.visible and not _lib()._on_table(it) and (it.get_meta(&"claimed_by") if it.has_meta(&"claimed_by") else null) == null:
 				cands.append({"type": "ground", "node": it})
 		for crate in tree.get_nodes_in_group("crates"):
-			if crate.count_of(_item) > 0 and crate.host_building() != null:
+			if crate.count_of(_item) > 0 and not Logistics.crate_access(crate).is_empty():
 				cands.append({"type": "crate", "node": crate})
 		if _item == &"flour":
 			for s in tree.get_nodes_in_group("grinding_stones"):
@@ -562,15 +565,21 @@ class CookJob extends WorkJobs.WorkJob:
 	# To a crate's door, a moment inside, then the thing is in his hands.
 	func _crate_trip(delta: float) -> bool:
 		var crate: Node2D = _src.get("node")
-		if crate == null or not is_instance_valid(crate) or crate.host_building() == null:
+		var access: Dictionary = Logistics.crate_access(crate)
+		if access.is_empty():
 			return _skip()
-		if not _hidden:
-			var door: Vector2 = crate.host_building().door_position()
+		if not _at_crate:
+			var door: Vector2 = access["door"]
 			if _move(door.round(), "crate", delta):
-				c.set_body_visible(&"job", false)
-				_hidden = true
+				_at_crate = true
 				_door = door
-				_timer = 0.7
+				if access["outdoor"]:
+					crate.open_lid()
+					_timer = 0.4
+				else:
+					c.set_body_visible(&"job", false)
+					_hidden = true
+					_timer = 0.7
 			elif unreachable:
 				return _unreachable_of(crate, "crate")
 			return false

@@ -1,8 +1,8 @@
 class_name MineEntrance
 extends Node2D
 
-# THE MINE ENTRANCE: a natural hillside adit on the island, 2 cells wide (a rock face with a dark doorway in the middle) placed from the island seed (IslandGen._place_mine_entrance,
-# WaterMap.mine_entrance_cell, GameStart._place_mine_entrance). The rock blocks movement (two blocks of collision and a back wall) except at the doorway; walking into the doorway (or
+# THE MINE ENTRANCE: an adit 2 cells wide (a rock face with a dark doorway in the middle) that stands where a ROCKY MOUND was (rocky_mound.gd): the player had it dug (mine_site.gd, building.gd
+# _become_mine_entrance), or the old fixed start made it on its first mound (GameStart._make_fixed_mine). Its origin is the mound's: the bottom-centre of the 2 x 1 footprint. The rock blocks movement (two blocks of collision and a back wall) except at the doorway; walking into the doorway (or
 # E there) goes below through the same door transition as a building (MainCharacter._enter_sequence: fade, camera, the held-item rules: no logs or large stones, no carried toolbox).
 #
 # It is the HOST of the underground map for the player, the way a House is the host of its room: `get_interior()` makes the MineInterior (the underground map, mine_interior.gd) the first

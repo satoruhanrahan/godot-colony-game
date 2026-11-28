@@ -11,6 +11,9 @@ var is_open: bool = false
 var shown: int = -1
 var _root: Control = null
 var _panel: PanelContainer = null
+var _scroll: ScrollContainer = null
+var _content: VBoxContainer = null
+var _text_scroll: ScrollContainer = null
 var _sender: Label
 var _body: Label
 var _offer: Label
@@ -127,6 +130,14 @@ func _build() -> void:
 	close_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	close_button.pressed.connect(close)
 	top.add_child(close_button)
+	# (everything under the title scrolls when the window is too small for it)
+	_scroll = ScrollContainer.new()
+	outer.add_child(_scroll)
+	outer = VBoxContainer.new()
+	outer.add_theme_constant_override("separation", Ui.px(6))
+	outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.add_child(outer)
+	_content = outer
 	var nav := HBoxContainer.new()
 	nav.add_theme_constant_override("separation", Ui.px(6))
 	outer.add_child(nav)
@@ -146,6 +157,7 @@ func _build() -> void:
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.custom_minimum_size = Vector2(Ui.px(420), Ui.px(215))
 	outer.add_child(scroll)
+	_text_scroll = scroll
 	_body = _label("", &"DimLabel", 400)
 	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(_body)
@@ -237,6 +249,13 @@ func _refresh() -> void:
 func _place() -> void:
 	if not is_instance_valid(_panel):
 		return
+	# the letter's own text gives up height first (down to a few lines)
+	var frame: float = _panel.get_theme_stylebox("panel").get_minimum_size().y
+	var above: float = _panel.get_combined_minimum_size().y - frame - _scroll.get_combined_minimum_size().y
+	var others: float = _content.get_combined_minimum_size().y - _text_scroll.custom_minimum_size.y
+	var room: float = Ui.screen_size().y - Ui.PANEL_MARGIN * 2.0 - frame - above - others
+	_text_scroll.custom_minimum_size.y = clampf(room, float(Ui.px(60)), float(Ui.px(215)))
+	Ui.fit_scroll(_panel, _scroll, _content)
 	_panel.reset_size()
 	var size: Vector2 = _panel.get_combined_minimum_size()
 	_panel.size = size

@@ -915,6 +915,8 @@ func work_text() -> String:
 @export var close_distance_px: float = 110.0
 var _root: Control = null
 var _panel: PanelContainer = null
+var _scroll: ScrollContainer
+var _body: VBoxContainer
 var _supply_label: Label = null
 var _smelt_cost: Label = null
 var _smelt_count_label: Label = null
@@ -1033,6 +1035,14 @@ func _build_panel() -> void:
 	x_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	x_button.pressed.connect(close)
 	top.add_child(x_button)
+	# (everything under the title scrolls when the window is too small for it: Ui.fit_scroll)
+	_scroll = ScrollContainer.new()
+	column.add_child(_scroll)
+	column = VBoxContainer.new()
+	column.add_theme_constant_override("separation", Ui.px(3))
+	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.add_child(column)
+	_body = column
 	_supply_label = _small("")
 	_supply_label.theme_type_variation = &"BrassLabel"
 	column.add_child(_supply_label)
@@ -1201,6 +1211,8 @@ func _on_queue_pressed(kind: StringName) -> void:
 func _place_panel() -> void:
 	if not is_instance_valid(_panel):
 		return
+	Ui.wrap_to_window(_panel, _body)
+	Ui.fit_scroll(_panel, _scroll, _body)
 	_panel.reset_size()
 	var size: Vector2 = _panel.get_combined_minimum_size()
 	_panel.size = size

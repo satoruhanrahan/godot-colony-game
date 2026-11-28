@@ -439,6 +439,9 @@ func request_saw(who) -> String:
 	var needed: int = maxi(0, required_operators - 1)
 	var found: Array = _pick_helpers(needed)
 	if found.size() < needed:
+		for c in get_tree().get_nodes_in_group("colonists"):
+			if c.scared_refusal() != "":
+				return c.scared_refusal()
 		return "The pit saw needs %s people." % _count_word(required_operators)
 	state = State.WAITING_FOR_WORKERS
 	player = who

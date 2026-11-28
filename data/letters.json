@@ -13,7 +13,10 @@
     "Dear Sir,\n\nWe had no reply from you by the last ship, so none are coming on this one. {arrived} We can send {offer} next time: {people}. Write before the ship sails.\n\n{supplies}\n\nYours,\n{sender}",
     "Sir,\n\nNo word came back with the last ship, and so we sent nobody. {arrived} The next ship could carry {offer}: {people}. Reply by return.\n\n{supplies}\n\n{sender}"
   ],
+  "offshore_line": "The captain cannot dock without a pier, so the ship lies at anchor and only a rowboat comes ashore: it carries one passenger at most and nothing heavy. Build a pier and the ship will dock and bring more.",
+  "no_house_line": "There is no free house for anyone to live in, so nobody will come ashore this time: build a house.",
   "supplies_line": "We send {what}.",
   "arrived_none": "Nobody came on this ship.",
-  "arrived_some": "On this ship came {who}."
+  "arrived_some": "On this ship came {who}.",
+  "afraid_line": "They are afraid to step onto this land. Give them a day."
 }

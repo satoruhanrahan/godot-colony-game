@@ -29,6 +29,8 @@ var _panel: PanelContainer
 var _scroll: ScrollContainer
 var _column: VBoxContainer
 var _status: Label
+var _fear_label: Label
+var _fear_shown: bool = false
 var _stance_note: Label
 var _tasks_label: Label
 var _farm_label: Label
@@ -174,14 +176,43 @@ func _process(_delta: float) -> void:
 		_paused_label.visible = _paused_label.text != ""
 	if _role_state != colonist.orders.roles:
 		_refresh_roles()
+	_apply_fear()
 	_place()
+
+# While he is Frightened the panel says so (with the time left) and every control under it is greyed; when it passes they come back as they were. The X stays.
+func _apply_fear() -> void:
+	if not is_instance_valid(_fear_label) or not is_instance_valid(_column):
+		return
+	var scared: bool = colonist.fear != null and colonist.fear.active
+	_fear_label.visible = scared
+	if scared:
+		_fear_label.text = "Frightened: %s" % colonist.fear.left_text()
+		if is_instance_valid(_confirm_row):
+			_confirm_row.visible = false
+	for found in _column.find_children("*", "Button", true, false):
+		var button: Button = found
+		if scared:
+			if not button.has_meta(&"before_fear"):
+				button.set_meta(&"before_fear", button.disabled)
+			button.disabled = true
+		elif button.has_meta(&"before_fear"):
+			button.disabled = bool(button.get_meta(&"before_fear"))
+			button.remove_meta(&"before_fear")
+	if _fear_shown and not scared:
+		# (the role arrows have their own rules)
+		_refresh_roles()
+	_fear_shown = scared
 
 # The bread target of the Cook: one more or less, kept between 0 and 20.
 func _change_target(step: int) -> void:
+	if colonist.refuse_if_scared():
+		return
 	colonist.colony.bread_target = clampi(int(colonist.colony.bread_target) + step, 0, 20)
 	Ui.sfx("ui_click")
 
 func choose(stance: int) -> void:
+	if colonist.refuse_if_scared():
+		return
 	colonist.set_stance(stance)
 	var hud: Node = get_tree().get_first_node_in_group("hud")
 	if hud != null:
@@ -244,6 +275,12 @@ func _build() -> void:
 	_status = _small_label("", &"BrassLabel")
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	outer.add_child(_status)
+	# FRIGHTENED: the line with the time left, above the controls it greys out
+	_fear_label = _small_label("", &"DangerLabel")
+	_fear_label.name = "FearLine"
+	_fear_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_fear_label.visible = false
+	outer.add_child(_fear_label)
 	_scroll = ScrollContainer.new()
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
@@ -381,6 +418,8 @@ func _refresh_roles() -> void:
 		_roles_box.add_child(_small_label(Orders.ROLE_DESCRIPTIONS[role]))
 
 func _toggle_role(role: StringName) -> void:
+	if colonist.refuse_if_scared():
+		return
 	var had: bool = colonist.orders.has_role(role)
 	colonist.orders.toggle_role(role)
 	if had:
@@ -391,6 +430,8 @@ func _toggle_role(role: StringName) -> void:
 	_refresh_roles()
 
 func _move_role(role: StringName, step: int) -> void:
+	if colonist.refuse_if_scared():
+		return
 	colonist.orders.move_role(role, step)
 	Ui.sfx("ui_click")
 	_refresh_roles()
@@ -399,6 +440,9 @@ func _move_role(role: StringName, step: int) -> void:
 func dig_summary() -> String:
 	var room: MineInterior = MineInterior.instance
 	var n: int = room.marks_count() if room != null and is_instance_valid(room) else 0
+	if get_tree().get_first_node_in_group("mine_entrances") == null:
+		# (no mine yet: a Miner says what he waits for)
+		return MineJobs.NO_MINE_TEXT if colonist != null and colonist.orders.has_role(&"miner") else ""
 	if n == 0:
 		return "Dig: no cells marked" if colonist != null and colonist.orders.has_role(&"miner") else ""
 	var text: String = "Dig: %d cell%s marked" % [n, "" if n == 1 else "s"]
@@ -408,6 +452,8 @@ func dig_summary() -> String:
 	return text
 
 func _start_task(task_type: StringName) -> void:
+	if colonist.refuse_if_scared():
+		return
 	var mode: Node = get_tree().get_first_node_in_group("designation_mode")
 	if mode == null:
 		var hud0: Node = get_tree().get_first_node_in_group("hud")
@@ -427,7 +473,23 @@ func _start_task(task_type: StringName) -> void:
 	if task_type == &"dig":
 		_dig_pressed(who, mode, in_mine)
 		return
+	if task_type == &"saw" and get_tree().get_nodes_in_group("pit_saws").is_empty():
+		# (nothing to point at: said, and the marking does not start)
+		var hud_s: Node = get_tree().get_first_node_in_group("hud")
+		if hud_s != null:
+			hud_s.say(NO_PIT_TEXT)
+		return
+	if task_type == &"mine":
+		# (only one mine, and the Mining star when it is asked for: the reason is said, nothing starts)
+		var why: String = MineSite.availability(get_tree())
+		if why != "":
+			var hud_m: Node = get_tree().get_first_node_in_group("hud")
+			if hud_m != null:
+				hud_m.say(why)
+			return
 	mode.start(who, task_type)
+
+const NO_PIT_TEXT: String = "Build a pit saw first"
 
 # The Dig button is an ORDER first: with cells marked it sends him to dig them (any colonist, the Miner role or not), with none it starts the marking (armed when I am not in the mine) and
 # the order is given when the marking is finished. Pressed again it takes the order off (or ends the arming). Nothing is refused without a line on the HUD.
@@ -444,7 +506,7 @@ func _dig_pressed(who, mode: Node, in_mine: bool) -> void:
 	var room: MineInterior = MineInterior.instance
 	if room == null or not is_instance_valid(room) or get_tree().get_first_node_in_group("mine_entrances") == null:
 		if hud != null:
-			hud.say("There is no mine to dig in.")
+			hud.say(MineJobs.NO_MINE_TEXT)
 		return
 	if room.marks_count() > 0:
 		MineJobs.give_order(who)
@@ -464,6 +526,8 @@ func _toggle_anyone() -> void:
 
 # "Send home": the colonist boards the next ship that docks (or the one that is docked), and it can be cancelled until the ship sails. The friend asks first.
 func _send_home_pressed() -> void:
+	if colonist.refuse_if_scared():
+		return
 	if colonist.leave_ordered:
 		colonist.leave_ordered = false
 		var hud: Node = get_tree().get_first_node_in_group("hud")
@@ -492,6 +556,8 @@ func _refresh_ship_rows() -> void:
 		_anyone_button.set_pressed_no_signal(_anyone)
 
 func _clear() -> void:
+	if colonist.refuse_if_scared():
+		return
 	colonist.orders_changed()
 	colonist.order_ai.release_all(true)
 	colonist.orders.clear_work()
@@ -507,8 +573,10 @@ func _place() -> void:
 	# the list is as tall as its content, up to what the window leaves
 	var screen: Vector2 = Ui.screen_size()
 	var content: float = _column.get_combined_minimum_size().y
-	var header: float = float(Ui.px(120))
-	_scroll.custom_minimum_size = Vector2(_column.get_combined_minimum_size().x + float(Ui.px(12)), minf(content, maxf(float(Ui.px(160)), screen.y - header - float(Ui.px(40)))))
+	# (what is above the list is measured: the title and the status line, which may wrap)
+	var header: float = _panel.get_combined_minimum_size().y - _scroll.get_combined_minimum_size().y
+	var room: float = screen.y - header - Ui.PANEL_MARGIN * 2.0
+	_scroll.custom_minimum_size = Vector2(_column.get_combined_minimum_size().x + float(Ui.px(12)), floorf(minf(content, maxf(40.0, room))))
 	_panel.reset_size()
 	var size: Vector2 = _panel.get_combined_minimum_size()
 	_panel.size = size

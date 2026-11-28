@@ -280,11 +280,14 @@ class DigBar extends Node2D:
 		draw_cell_bar(room.cell_rect_local(cell), share, alpha, not room.job.is_empty())
 
 	func draw_cell_bar(rect: Rect2, share: float, alpha: float, active: bool) -> void:
-		var bar := Rect2(rect.position + Vector2(3.0, rect.size.y - 7.0), Vector2(rect.size.x - 6.0, 3.0))
-		draw_rect(bar.grow(1.0), Color(0, 0, 0, 0.8 * alpha))
+		draw_bar(self, Rect2(rect.position + Vector2(3.0, rect.size.y - 7.0), Vector2(rect.size.x - 6.0, 3.0)), share, alpha, active)
+
+	# The digging bar's look (also the mine entrance's, mine_site.gd DigProgress).
+	static func draw_bar(canvas: CanvasItem, bar: Rect2, share: float, alpha: float, active: bool) -> void:
+		canvas.draw_rect(bar.grow(1.0), Color(0, 0, 0, 0.8 * alpha))
 		var fill: Color = Color(0.95, 0.8, 0.35) if active else Color(0.7, 0.62, 0.42)
 		fill.a = alpha
-		draw_rect(Rect2(bar.position, Vector2(bar.size.x * share, bar.size.y)), fill)
+		canvas.draw_rect(Rect2(bar.position, Vector2(bar.size.x * share, bar.size.y)), fill)
 
 # The dig marks (only to the player, only while he is down here): a faint outline and a small pixel pickaxe on each marked cell, paler on the ones that wait for the way to open. They are drawn
 # ONCE and again only when something that shows in them changed (the marks, the claims, the floor, the drag in progress, the player coming or going): a drawing of dozens of cells every frame

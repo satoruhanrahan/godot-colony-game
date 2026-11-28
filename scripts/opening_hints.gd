@@ -39,14 +39,21 @@ func _exit_tree() -> void:
 
 func _process(delta: float) -> void:
 	var screen: Vector2 = Ui.screen_size()
-	var width: float = minf(screen.x * 0.5, float(Ui.px(900)))
+	var width: float = minf(screen.x * 0.4, float(Ui.px(900)))
 	label.custom_minimum_size.x = width
 	label.size = Vector2(width, label.get_combined_minimum_size().y)
 	label.position = Ui.snap(Vector2((screen.x - width) * 0.5, float(Ui.px(10))))
 	# Only the new opening has hints; the old start (opening_mode off) never shows them.
 	var in_opening: bool = get_parent().opening_mode
 	var step: String = _current_hint() if (show_hints and in_opening) else ""
+	if show_hints and in_opening:
+		var hud_now: Node = get_tree().get_first_node_in_group("hud")
+		var extra: String = _mound_hint(delta, _hints_on and not (hud_now != null and hud_now.is_minimal()))
+		if extra != "":
+			step = extra if step == "" else step + "\n" + extra
 	if step != _step:
+		if step.contains(PIT_HINT) and not _step.contains(PIT_HINT):
+			pit_hint_shows += 1
 		_step = step
 		_step_age = 0.0
 		_note_step = ""
@@ -86,11 +93,87 @@ func _current_hint() -> String:
 	for h in houses:
 		if h.state == h.State.BUILT:
 			return ""
+	# (a house blueprint exists: the house hint has done its work, and does not come back)
+	if not houses.is_empty():
+		_house_hint_done = true
+	# no house yet (a landing the player chose has none: he builds it): the next step, and the reminder why
+	var step: String = _step_without_house(houses)
+	if _house_hint_done:
+		return step
+	var reminder: String = house_hint()
+	return reminder if step == "" else step + "\n" + reminder
+
+# What the colony still lacks: a roof to rest under. Once the house can be placed (the pit saw is built) the hint names the keys: the Build key and the house's number in the menu.
+const HOUSE_HINT: String = "Build a house to give your colonists a place to rest"
+# The house hint is shown until a house blueprint exists, and never after that.
+var _house_hint_done: bool = false
+
+func house_hint() -> String:
+	var build: Node = get_tree().get_first_node_in_group("build_mode")
+	var unlocks: Node = get_tree().get_first_node_in_group("unlock_manager")
+	if build == null or unlocks == null:
+		return HOUSE_HINT
+	for i in build.building_types.size():
+		var type: BuildingType = build.building_types[i]
+		if type.type_name == "House":
+			if not unlocks.is_unlocked(type.unlock_requirement):
+				return HOUSE_HINT
+			return "%s (press %s, then %d)" % [HOUSE_HINT, build.shortcut_hint, i + 1]
+	return HOUSE_HINT
+
+# ONCE after the landing, when a rocky mound is in view or within MOUND_HINT_CELLS of him and there is no mine: how a mine is started. It stays MOUND_HINT_SECONDS (or until a mine is
+# ordered) and never comes back.
+const MOUND_HINT: String = "Click a rocky mound to dig a mine."
+const MOUND_HINT_SECONDS: float = 20.0
+const MOUND_HINT_CELLS: float = 20.0
+var _mound_hint_left: float = 0.0
+var _mound_hint_done: bool = false
+# How many times it has come up (for the self-check).
+var mound_hint_shows: int = 0
+
+func _mound_hint(delta: float, visible_now: bool) -> String:
+	if _mound_hint_done:
+		return ""
+	if MineSite.existing(get_tree()) != null:
+		_mound_hint_done = true
+		return ""
+	if _mound_hint_left <= 0.0:
+		if not visible_now or not _mound_near():
+			return ""
+		_mound_hint_left = MOUND_HINT_SECONDS
+		mound_hint_shows += 1
+	# (the time counts only while it can be read)
+	if visible_now:
+		_mound_hint_left -= delta
+		if _mound_hint_left <= 0.0:
+			_mound_hint_done = true
+			return ""
+	return MOUND_HINT
+
+func _mound_near() -> bool:
+	if player == null or not player.visible:
+		return false
+	var view: Rect2 = player.get_viewport().get_visible_rect()
+	for mound in get_tree().get_nodes_in_group("rocky_mounds"):
+		if mound.global_position.distance_to(player.global_position) <= MOUND_HINT_CELLS * 32.0:
+			return true
+		if view.has_point(player.get_viewport().get_canvas_transform() * (mound.global_position + Vector2(0.0, -16.0))):
+			return true
+	return false
+# Shown ONCE, while no pit saw has ever been placed (after a landing there is none: the player places it); never again after one has stood.
+const PIT_HINT: String = "Build a pit saw to turn logs into planks (press B, then 2)"
+var _pit_hint_done: bool = false
+# How many times the pit saw hint has come up (for the self-check).
+var pit_hint_shows: int = 0
+
+# The next step of the opening while no house is built.
+func _step_without_house(houses: Array) -> String:
 	if not houses.is_empty():
 		return "Carry planks to the house, then hammer it"
 	var pits: Array = get_tree().get_nodes_in_group("pit_saws")
 	if pits.is_empty():
-		return "Press B, then 2, to mark a pit saw"
+		return "" if _pit_hint_done else PIT_HINT
+	_pit_hint_done = true
 	var built: bool = false
 	for pit in pits:
 		if pit.is_built():

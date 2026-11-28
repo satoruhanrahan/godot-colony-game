@@ -109,6 +109,20 @@ static func _water_safe(points: Array[Vector2], from: Vector2) -> Array[Vector2]
 		cur = out[out.size() - 1] if not out.is_empty() else wp
 	return out
 
+# How long the way on from corner `from` to `to` is, round rectangle `r`: straight if that does not cross it, else by the next corner. The true length
+# matters: judged by the straight line alone, a corner behind the walker looked shorter than the one ahead, he turned back to it, and from there the next
+# plan sent him forward again; a slow (tired) colonist planning every half second stood at that spot for ever.
+static func _length_on(from: Vector2, to: Vector2, r: Rect2) -> float:
+	var inner: Rect2 = r.grow(-0.05)
+	if not segment_hits_rect(from, to, inner):
+		return from.distance_to(to)
+	var best: float = INF
+	for corner in [r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)]:
+		if from.distance_to(corner) < 0.01 or segment_hits_rect(from, corner, inner) or segment_hits_rect(corner, to, inner):
+			continue
+		best = minf(best, from.distance_to(corner) + corner.distance_to(to))
+	return best if best < INF else from.distance_to(to)
+
 static func _path_around_plain(obstacles: Array[Rect2], from: Vector2, to: Vector2, margin: float) -> Array[Vector2]:
 	var grown: Array[Rect2] = []
 	for r in obstacles:
@@ -148,7 +162,7 @@ static func _path_around_plain(obstacles: Array[Rect2], from: Vector2, to: Vecto
 				if k != hit and grown[k].grow(-0.5).has_point(corner):
 					inside_other = true
 					break
-			var len: float = a.distance_to(corner) + corner.distance_to(b) + (1000.0 if inside_other else 0.0)
+			var len: float = a.distance_to(corner) + _length_on(corner, b, r) + (1000.0 if inside_other else 0.0)
 			if len < best_len:
 				best_len = len
 				best = corner

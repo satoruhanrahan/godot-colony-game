@@ -3,10 +3,9 @@ extends Node2D
 # The water you see and bump into, made from the WaterMap data (the creek AND the ocean round the island: SEA is drawn with the shallow picture and gets its shore pieces
 # where it meets the land, DEEP with the deep picture; the jetty cells are planks over water; all of it shimmers the same way):
 #  - drawn tile by tile under everything that stands on the ground (z -2, above the grass): shallow water, with its own
-#    picture (res://sprites/water_shallow.png; deep water, which the map does not use, has water_deep.png; each can have
-#    a .json for a 2 to 4 frame animation: here, until real animation strips exist, a gentle 2-frame shimmer made in
-#    code: the same picture and its mirror, swapped in a checkerboard every 0.7 s). Tiles on the shore get their shore
-#    pieces from ShorePainter (shore_edge / shore_corner_in / shore_corner_out, turned so the land is on the land side;
+#    picture (res://sprites/water_shallow.png), and a gentle 2-frame shimmer made in code: the same picture and its
+#    mirror, swapped in a checkerboard every 0.7 s. THE OCEAN DARKENS WITH THE DISTANCE FROM THE LAND (see below).
+#    Tiles on the shore get their shore pieces from ShorePainter (shore_edge / shore_corner_in / shore_corner_out, turned so the land is on the land side;
 #    a thin sandy line drawn in code if those pictures are missing);
 #  - a StaticBody2D with a rectangle for each run of DEEP tiles (there are none now, so nothing blocks the creek);
 #  - a quiet brook loop (water_loop.wav) that sits at the nearest water to the player and fades smoothly with the
@@ -16,6 +15,14 @@ extends Node2D
 const WaterMap = preload("res://scripts/water_map.gd")
 const ShorePainter = preload("res://scripts/shore_painter.gd")
 const FoodConfig = preload("res://scripts/food_config.gd")
+
+# --- THE OCEAN'S DEPTH (only how it looks; what is water, and for whom, is WaterMap) ---------------------------------------------
+# A sea cell this many cells from the land or nearer is drawn with the shallow picture; from OCEAN_DEEP_CELLS out with the deep picture (water_deep.png); between them OCEAN_STEPS pictures made
+# when the game loads by blending the two, pixel by pixel (kept in memory; the picture files are only read). Each band's inner edge is dithered one cell deep: a cell there takes the band
+# before it or its own by a fixed hash of its position, so the edge is ragged and never changes. Fresh water is always the shallow picture.
+const OCEAN_SHALLOW_CELLS: int = 2
+const OCEAN_DEEP_CELLS: int = 8
+const OCEAN_STEPS: int = 4
 
 @export var shimmer_seconds: float = 0.7
 @export var shore_color: Color = Color(0.86, 0.78, 0.55, 0.9)
@@ -38,6 +45,10 @@ var _loop: int = 0
 var _ocean_loop: int = 0
 # The pieces of every shore tile, found once (cell -> Array of pieces).
 var _pieces: Dictionary = {}
+# The ocean's pictures from shallow (0) to deep (OCEAN_STEPS + 1), and the level each sea cell is drawn at (cell -> level), found once.
+var _ocean_textures: Array[Texture2D] = []
+var _levels: Dictionary = {}
+static var _blend_cache: Dictionary = {}
 
 func _ready() -> void:
 	add_to_group("water_layer")
@@ -47,11 +58,25 @@ func _ready() -> void:
 	_shallow = _maybe("res://sprites/water_shallow.png")
 	_shore_textures = {&"edge": _maybe("res://sprites/shore_edge.png"), &"corner_in": _maybe("res://sprites/shore_corner_in.png"), &"corner_out": _maybe("res://sprites/shore_corner_out.png")}
 	_find_pieces()
+	_ocean_textures = ocean_textures(_shallow, _deep)
+	_find_levels()
 	if WaterMap.has_deep:
 		_build_collision()
 	# the boardwalk's planks: a layer of their own, above the ground, below every character
 	if not WaterMap.pier_cells.is_empty():
 		add_child(BoardwalkLayer.new())
+	queue_redraw()
+
+# A pier was built or taken down (pier.gd): the boardwalk's planks are drawn again from WaterMap.pier_cells.
+func refresh_pier() -> void:
+	var layer: Node = null
+	for child in get_children():
+		if child is BoardwalkLayer:
+			layer = child
+	if layer == null and not WaterMap.pier_cells.is_empty():
+		add_child(BoardwalkLayer.new())
+	elif layer != null:
+		layer.queue_redraw()
 	queue_redraw()
 
 func _maybe(path: String) -> Texture2D:
@@ -84,6 +109,82 @@ func _find_pieces() -> void:
 				var list: Array = ShorePainter.pieces(kind_at, cell, corner_out_land_corner)
 				if not list.is_empty():
 					_pieces[cell] = list
+
+# The band a sea cell this many cells from the land belongs to, before the dither: 0 shallow, 1 .. OCEAN_STEPS the blends, OCEAN_STEPS + 1 deep.
+static func ocean_band(distance: int) -> int:
+	if distance <= OCEAN_SHALLOW_CELLS:
+		return 0
+	if distance >= OCEAN_DEEP_CELLS or OCEAN_STEPS <= 0:
+		return OCEAN_STEPS + 1
+	# the cells between share the blends out evenly, the lightest first
+	var between: int = OCEAN_DEEP_CELLS - OCEAN_SHALLOW_CELLS - 1
+	return 1 + (distance - OCEAN_SHALLOW_CELLS - 1) * OCEAN_STEPS / between
+
+# A fixed number for a cell (the same every run and every frame): which side of a band's edge it takes.
+static func cell_hash(cell: Vector2i) -> int:
+	var h: int = (cell.x * 374761393 + cell.y * 668265263) & 0x7fffffff
+	h = ((h ^ (h >> 13)) * 1274126177) & 0x7fffffff
+	return h ^ (h >> 16)
+
+# The level a sea cell is drawn at: its band, except on the first row of a band (a neighbour belongs to the band before), where its hash picks one of the two.
+static func ocean_level_at(cell: Vector2i) -> int:
+	var band: int = ocean_band(WaterMap.sea_distance_at(cell))
+	if band <= 0:
+		return 0
+	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+		var n: int = WaterMap.sea_distance_at(cell + d)
+		if n > 0 and ocean_band(n) < band:
+			return band - 1 if cell_hash(cell) % 2 == 0 else band
+	return band
+
+# [shallow, the OCEAN_STEPS blends, deep]. A blend mixes the two pictures pixel by pixel (a picture holding animation frames side by side is mixed frame by frame by the same stroke, both being
+# one image); the files are never written. Cached. Without one of the pictures every level is the one there is.
+static func ocean_textures(shallow: Texture2D, deep: Texture2D) -> Array[Texture2D]:
+	var out: Array[Texture2D] = []
+	if shallow == null or deep == null or shallow.get_size() != deep.get_size():
+		for i in OCEAN_STEPS + 2:
+			out.append(shallow)
+		return out
+	var key: String = "%s|%s|%d" % [shallow.resource_path, deep.resource_path, OCEAN_STEPS]
+	if _blend_cache.has(key):
+		out.assign(_blend_cache[key])
+		return out
+	var a: Image = shallow.get_image()
+	var b: Image = deep.get_image()
+	for image in [a, b]:
+		if image.is_compressed():
+			image.decompress()
+		image.convert(Image.FORMAT_RGBA8)
+	out.append(shallow)
+	for step in range(1, OCEAN_STEPS + 1):
+		var t: float = float(step) / float(OCEAN_STEPS + 1)
+		var mixed := Image.create(a.get_width(), a.get_height(), false, Image.FORMAT_RGBA8)
+		for y in a.get_height():
+			for x in a.get_width():
+				mixed.set_pixel(x, y, a.get_pixel(x, y).lerp(b.get_pixel(x, y), t))
+		out.append(ImageTexture.create_from_image(mixed))
+	out.append(deep)
+	_blend_cache[key] = out.duplicate()
+	return out
+
+# Every sea cell's level (and the cells under the pier and the gangplank, which are sea underneath). A shore tile stays shallow: its shore pictures carry shallow water.
+func _find_levels() -> void:
+	_levels.clear()
+	for y in WaterMap.rows:
+		for x in WaterMap.cols:
+			var cell := Vector2i(x, y) + WaterMap.origin
+			if WaterMap.sea_distance_at(cell) <= 0:
+				continue
+			_levels[cell] = 0 if _pieces.has(cell) else ocean_level_at(cell)
+
+# The picture a water cell is drawn with.
+func texture_for(cell: Vector2i) -> Texture2D:
+	if _levels.has(cell) and not _ocean_textures.is_empty():
+		return _ocean_textures[_levels[cell]]
+	return _shallow
+
+func level_of(cell: Vector2i) -> int:
+	return int(_levels.get(cell, 0))
 
 # (the gangplank's cells are the gangplank's own collision: it blocks them while it is pulled in and lets people through while it is laid)
 func _blocks(cell: Vector2i) -> bool:
@@ -183,7 +284,7 @@ func _draw() -> void:
 			var kind: int = WaterMap.kind_at_tile(cell)
 			if kind == WaterMap.LAND:
 				continue
-			var tex: Texture2D = _deep if kind == WaterMap.DEEP else _shallow
+			var tex: Texture2D = texture_for(cell)
 			var rect := Rect2(cell.x * s, cell.y * s, s, s)
 			if tex == null:
 				draw_rect(rect, Color(0.2, 0.4, 0.75) if kind == WaterMap.DEEP else Color(0.4, 0.7, 0.85))

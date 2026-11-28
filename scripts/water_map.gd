@@ -15,8 +15,8 @@ extends RefCounted
 # cell is FRESH (the stream and its pond: kind SHALLOW = FRESH) or SALT (the ocean: SEA and DEEP); only fresh water may fill a bucket, water crops or make dough, and
 # find_fresh_water_near() is the ONE query for "where is water I can use" (a well would plug in there). Nothing is built, tilled, sown or put down on water
 # (Footprints.rect_blocked says a rectangle touching ANY water is blocked).
-#  - DEEP is kept as an optional, UNUSED tile type: nothing generates it, but if a map ever holds deep tiles they block
-#    everybody (a collision body for the player, routing for everyone else) and water_deep.png is drawn for them.
+#  - DEEP is the ocean far from the coast (IslandGen: sea cells more than shallow_cells from the land); it blocks everybody exactly like SEA (a collision body for the player, routing for
+#    everyone else). How dark the water is drawn does not come from this: water_layer.gd goes by sea_distance.
 #  - Routing (only does anything when there is deep water): an A* grid of 16 px cells where deep water is solid.
 # All the numbers come from the FoodConfig "Water" group. Cells here are TILE cells (Vector2i of tile x, y).
 
@@ -44,6 +44,9 @@ static var cols: int = CREEK_COLS
 static var rows: int = CREEK_ROWS
 static var tiles: PackedByteArray = PackedByteArray()
 static var active: bool = false
+# How far every cell of the sea lies from the nearest land, in cells (row by row like `tiles`; 0 on land and fresh water): made once with the island. Only the PICTURE uses it
+# (water_layer.gd darkens the ocean with it): what is water, and for whom, is `tiles` alone.
+static var sea_distance: PackedInt32Array = PackedInt32Array()
 # The island as built (IslandGen's data) and its seed; the cells of the jetty.
 static var island: Dictionary = {}
 static var island_seed: int = 0
@@ -59,10 +62,14 @@ static var clay_cells: Array[Vector2i] = []
 static var clay_want: int = 0
 # The cells the clay deposits were actually put on (GameStart._place_clay_deposits: the candidates the dock, the buildings and the landing did not take).
 static var clay_placed: Array[Vector2i] = []
-# The left cell of the mine entrance's 2 x 1 rock face (from the island seed: IslandGen._place_mine_entrance), (-9999, -9999) when there is none.
-static var mine_entrance_cell: Vector2i = Vector2i(-9999, -9999)
+# The LEFT cells of the rocky mounds' 2 x 1 footprints (from the island seed: IslandGen._place_mounds): where a mine entrance may be dug (mine_site.gd). A mound that was dug out leaves the list.
+static var mound_cells: Array[Vector2i] = []
+const NO_CELL: Vector2i = Vector2i(-9999, -9999)
 # Where the ship docks (DockPlanner's plan), or {}.
 static var dock_plan: Dictionary = {}
+# THE LANDING THE PLAYER CHOSE (LandingSites; the voyage, voyage.gd): {"cell": the shore cell, "sea": which way the sea lies, "point": its middle in px, "layout": {"landing", "player", "cabin", "pit_saw",
+# "plank_yard"} in px}, or {} for the old fixed start. landing_point() is the one place that says where the settlement landed.
+static var landing_site: Dictionary = {}
 static var has_deep: bool = false
 static var _astar: AStarGrid2D = null
 # Every tile of the creek (all shallow), and how the map was found (for the report).
@@ -73,10 +80,11 @@ static var creek_report: String = ""
 
 # The island and its stream, from the island seed alone (IslandGen.build_island): the same seed and the same protected places always give the same map. `cabin` is only the
 # first protected place's position in the usual call; the stream's spring is placed relative to the first entry of `protect`.
-static func generate(_cabin: Vector2 = Vector2(160, 73), seed_for_island: int = 7, protect: Array = []) -> void:
+static func generate(_cabin: Vector2 = Vector2(160, 73), seed_for_island: int = 7, protect: Array = [], margin: int = 5) -> void:
 	island_seed = seed_for_island
 	island_protect = protect.duplicate(true)
-	island = IslandGen.build_island(seed_for_island, {"protect": protect})
+	# (`margin`: the cells of sea round the 20 x 20 square of land that the map holds; the fixed start keeps 5, a chosen landing has more room for the ship at anchor and its rowboat)
+	island = IslandGen.build_island(seed_for_island, {"protect": protect, "margin": margin})
 	origin = island["origin"]
 	cols = int(island["cols"])
 	rows = int(island["rows"])
@@ -86,29 +94,59 @@ static func generate(_cabin: Vector2 = Vector2(160, 73), seed_for_island: int = 
 		var row: PackedByteArray = island["tiles"][y]
 		for x in cols:
 			tiles[y * cols + x] = row[x]
+	sea_distance = island["sea_distance"]
 	creek_tiles.clear()
 	for c in island["stream"]:
 		creek_tiles.append(c)
 	boulder_cells.clear()
 	for b in island.get("boulders", []):
 		boulder_cells.append(b)
-	mine_entrance_cell = island.get("mine_entrance", Vector2i(-9999, -9999))
+	mound_cells.clear()
+	for mc in island.get("mounds", []):
+		mound_cells.append(mc)
 	clay_cells.clear()
 	for cc in island.get("clay", []):
 		clay_cells.append(cc)
 	clay_want = int(island.get("clay_want", 0))
 	creek_report = "stream of %d cells from the spring at %s to the river mouth at %s" % [creek_tiles.size(), str(island["spring"][0]) if not (island["spring"] as Array).is_empty() else "-", str(island["mouth"])]
 	pier_cells.clear()
+	pier_saved.clear()
 	gangplank_cells.clear()
 	_gang_saved.clear()
 	dock_plan = {}
+	landing_site = {}
 	has_deep = true
 	active = true
 	_astar = null
 	_build_astar()
 
+# Where the settlement landed (px): the chosen site's landing point, or `fallback` (the scene's LandingPoint) when the start is the old fixed one.
+static func landing_point(fallback: Vector2 = Vector2.ZERO) -> Vector2:
+	if landing_site.is_empty() or not landing_site.has("layout"):
+		return fallback
+	return landing_site["layout"]["landing"]
+
+# The left cell of the rocky mound that covers this cell, NO_CELL when none does.
+static func mound_at_cell(cell: Vector2i) -> Vector2i:
+	for m in mound_cells:
+		if cell == m or cell == m + Vector2i(1, 0):
+			return m
+	return NO_CELL
+
+static func is_mound_cell(cell: Vector2i) -> bool:
+	return mound_at_cell(cell) != NO_CELL
+
+# The sea distance of a cell (0: not sea, or no map). It stays what it was under a pier or the gangplank, so the water beneath them keeps its colour.
+static func sea_distance_at(cell: Vector2i) -> int:
+	var x: int = cell.x - origin.x
+	var y: int = cell.y - origin.y
+	if not active or x < 0 or y < 0 or x >= cols or y >= rows or sea_distance.size() != cols * rows:
+		return 0
+	return sea_distance[y * cols + x]
+
 static func clear() -> void:
 	tiles = PackedByteArray()
+	sea_distance = PackedInt32Array()
 	active = false
 	_astar = null
 	island = {}
@@ -273,6 +311,34 @@ static func set_gangplank(on: bool) -> void:
 		elif _gang_saved.has(c):
 			tiles[i] = _gang_saved[c]
 			_gang_saved.erase(c)
+	_build_astar()
+
+# The cells of a pier the PLAYER built (pier.gd): they become PIER (walkable, not buildable) and what they were (the sea) is kept to give back when the pier is taken down. Unlike set_pier (the
+# old generated boardwalk of the fixed start) it adds to what is there and can be undone.
+static var pier_saved: Dictionary = {}
+
+static func add_pier_cells(cells: Array[Vector2i]) -> void:
+	for c in cells:
+		var x: int = c.x - origin.x
+		var y: int = c.y - origin.y
+		if x < 0 or y < 0 or x >= cols or y >= rows:
+			continue
+		var i: int = y * cols + x
+		if not pier_saved.has(c):
+			pier_saved[c] = tiles[i]
+		tiles[i] = PIER
+		if not pier_cells.has(c):
+			pier_cells.append(c)
+	_build_astar()
+
+static func remove_pier_cells(cells: Array[Vector2i]) -> void:
+	for c in cells:
+		var x: int = c.x - origin.x
+		var y: int = c.y - origin.y
+		if x >= 0 and y >= 0 and x < cols and y < rows and pier_saved.has(c):
+			tiles[y * cols + x] = pier_saved[c]
+		pier_saved.erase(c)
+		pier_cells.erase(c)
 	_build_astar()
 
 # The jetty: these cells become PIER (walkable); the routing is rebuilt.

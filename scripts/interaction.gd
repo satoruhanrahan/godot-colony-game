@@ -58,14 +58,15 @@ const VERBS: Dictionary = {
 	"pull": "Pull grass", "take_bundle_pile": "Take bundle", "add_bundle": "Add bundle", "sleep_bed": "Sleep", "break_bed": "Break up", "add_bedding": "Add bedding", "remove_bedding": "Remove bedding",
 	"take_back_plank": "Take back", "cancel_blueprint": "Cancel", "pit_take_plank": "Take plank back", "pit_take_blade": "Take blade back",
 	"dismantle": "Dismantle", "dismantle_hint": "Dismantle (Shift)",
-	"enter": "Enter", "leave": "Leave", "dig": "Dig", "crate_use": "Use", "take_item": "Take", "merge_seeds": "Add seeds",
+	"board_boat": "Board rowboat", "board_ship": "Board ship",
+	"enter": "Enter", "leave": "Leave", "dig": "Dig", "crate_use": "Open", "crate_close": "Close", "mound_open": "Look at the mound", "mound_close": "Close", "mine_site_note": "Mine entrance (blueprint)", "take_item": "Take", "merge_seeds": "Add seeds",
 	"plot_till": "Till", "plot_sow": "Sow", "plot_harvest": "Harvest",
 	"forge_smelt": "Smelt iron ore", "forge_bloom": "Forge bloom",
 	"clay_dig": "Dig clay", "fw_load": "Load", "fw_reline": "Reline", "fw_light": "Light", "fw_take": "Take",
 	"place_torch": "Place torch", "take_torch": "Take torch",
-	"crate_cycle": "Next", "deliver_material": "Deliver", "scoop": "Scoop", "plot_water": "Water",
+	"deliver_material": "Deliver", "scoop": "Scoop", "plot_water": "Water",
 	"board_flour": "Put flour", "board_water": "Pour water", "board_knead": "Knead", "board_take": "Take dough",
-	"talk": "Talk", "thresh": "Thresh sheaf", "board_pickup": "Pick up board", "toolbox_open": "Open", "toolbox_close": "Close", "quarry": "Quarry", "drag_stone": "Drag stone", "deliver_stone": "Deliver stone", "forge_open": "Use the forge", "forge_close": "Close", "forge_repair": "Mend", "forge_take": "Take", "table_put": "Put on table", "grinding_stone_add": "Add sheaf", "grinding_stone_grind": "Grind", "grinding_stone_take": "Take flour",
+	"talk": "Talk", "thresh": "Thresh sheaf", "board_pickup": "Pick up board", "toolbox_open": "Open", "toolbox_close": "Close", "quarry": "Quarry", "drag_stone": "Drag stone", "deliver_stone": "Deliver stone", "deliver_log": "Add the log", "forge_open": "Use the forge", "forge_close": "Close", "forge_repair": "Mend", "forge_take": "Take", "table_put": "Put on table", "grinding_stone_add": "Add sheaf", "grinding_stone_grind": "Grind", "grinding_stone_take": "Take flour",
 	"campfire_fuel": "Add fuel", "campfire_spark": "Light", "campfire_stone": "Place stone", "campfire_bake": "Put on stone", "campfire_take_food": "Take", "campfire_take_stone": "Take stone", "sleep_floor": "Sleep", "take_basket": "Take basket", "pick": "Pick berry", "eat": "Eat berry",
 }
 
@@ -423,8 +424,6 @@ func _verb_text(c: Dictionary) -> String:
 		text = "Chop" if c["node"].is_standing() else "Delimb"
 	if (c["kind"] == "hammer" or c["kind"] == "pit_hammer") and player.held_tool == &"hammer":
 		text += "  (Shift: Dismantle)"
-	if c["kind"] == "crate_use":
-		text = player.crate_verb(c["node"])
 	if c["kind"] == "campfire_take_food" and not c["node"].food.is_empty():
 		text = "Take flatbread" if c["node"].food[0]["kind"] == &"flatbread" else "Take dough back"
 	if c["kind"] == "take_item":
@@ -538,7 +537,7 @@ func _click(world: Vector2) -> void:
 				show_message(eat_msg)
 		return
 	get_viewport().set_input_as_handled()
-	if player.position.distance_to(hit["point"]) > interaction_radius and hit["kind"] != "enter":
+	if player.position.distance_to(hit["point"]) > interaction_radius and hit["kind"] != "enter" and not String(hit["kind"]).begins_with("mound_"):
 		show_message("Too far away")
 		return
 	_do(hit)
@@ -596,6 +595,10 @@ func _target_at(world: Vector2, candidates: Array, click: bool = false) -> Dicti
 	if not best_pickup.is_empty() and not best_other.is_empty():
 		# an item lying in front of a building or tree wins; a tree or building standing clearly in front of it covers it
 		var covered: bool = best_other["y"] > best_pickup["y"] + 12.0
+		# (a crate: a thing beside it or behind it never takes a click on its picture; only one lying in front does)
+		var other_node = best_other["c"]["node"]
+		if other_node.is_in_group("crates") and best_pickup["y"] <= best_other["y"] + 2.0 and other_node.click_rect().has_point(world):
+			covered = true
 		best = best_other["c"] if covered else best_pickup["c"]
 	elif not best_pickup.is_empty():
 		best = best_pickup["c"]
@@ -721,10 +724,14 @@ func _area_of(c: Dictionary) -> Rect2:
 	# The door of a Storage (the rest of its picture is for planks and logs).
 	if c["kind"] == "enter" and node.is_in_group("storages"):
 		return node.door_rect_world().grow(1.0)
+	if node.is_in_group("player_vessels"):
+		return Rect2(p.x - 20.0, p.y - 30.0, 40.0, 34.0) if node == Voyage.instance.boat else Rect2(p.x - 56.0, p.y - 40.0, 112.0, 44.0)
 	if node.is_in_group("colonists"):
 		return Rect2(p.x - 8.0, p.y - 18.0, 16.0, 20.0)
 	if node.is_in_group("crates"):
-		return Rect2(p.x - 11.0, p.y - 19.0, 22.0, 21.0)
+		return node.click_rect()
+	if node.is_in_group("rocky_mounds"):
+		return node.hover_rect()
 	if node.is_in_group("trees"):
 		if c["kind"] == "log":
 			var trunk: Node2D = node.log_node()
@@ -770,6 +777,9 @@ func _area_of(c: Dictionary) -> Rect2:
 	if node.is_in_group("axes"):
 		return Rect2(p.x - 5.0, p.y - 11.0, 10.0, 13.0)
 	if node.is_in_group("buildings"):
+		if node.is_pier():
+			# a pier: its whole line of cells
+			return node.footprint_rect()
 		if node.building_type != null and node.building_type.indoor_only:
 			# A wooden bed blueprint: the bed's picture.
 			return Rect2(p.x - 12.0, p.y - 26.0, 24.0, 28.0)
@@ -866,6 +876,16 @@ func _candidates() -> Array:
 
 # Dragging a LARGE STONE (not a log: it is a different item, heavy_item.gd): hand it to a blueprint that lists it, stand it in a Storage's yard, put it down, or be told it is too
 # big to take indoors. It is never offered to a pit saw, a sawmill, the log stock or a fire.
+# The player's own vessels (voyage.gd): the beached rowboat (board it and row), the ship docked at the pier (board it).
+func _voyage_candidates(out: Array) -> void:
+	var v: Voyage = Voyage.instance
+	if v == null or v.mode != Voyage.Mode.ASHORE:
+		return
+	if v.beached_boat_near(player.position):
+		out.append(_candidate("board_boat", v.boat, v.boat.pos, "", v.boat.pos + Vector2(0, -34), 2))
+	if v.docked_ship_near(player.position):
+		out.append(_candidate("board_ship", v.ship, v.ship.pos, "", v.ship.pos + Vector2(0, -48), 2))
+
 func _stone_drag_candidates() -> Array:
 	var out: Array = []
 	if player.inside_building == null:
@@ -896,11 +916,6 @@ func _all_candidates() -> Array:
 		return _dismantle_candidates()
 	if Input.is_key_pressed(KEY_SHIFT) and not player.hands_occupied():
 		var removal: Array = _bedding_removal_candidates()
-		# A crate holding more than one kind: Shift+E picks which one empty hands take.
-		for crate in get_tree().get_nodes_in_group("crates"):
-			if crate.kinds_present().size() > 1:
-				var cpt: Vector2 = crate.interact_point()
-				removal.append(_candidate("crate_cycle", crate, cpt, "", cpt + Vector2(0, -34), 2))
 		# A campfire with a stone on it: Shift+E takes the stone off.
 		for fire in get_tree().get_nodes_in_group("campfires"):
 			if fire.stone:
@@ -913,6 +928,14 @@ func _all_candidates() -> Array:
 	if player.is_dragging():
 		# Dragging a log: load it into a pit saw / Sawmill, store it, or drop it.
 		var near_site: bool = false
+		# a blueprint that lists logs (the pier): the log goes into it
+		if player.dragging_log() and player.inside_building == null:
+			for bp_node in get_tree().get_nodes_in_group("buildings"):
+				if bp_node.state != bp_node.State.BUILT and bp_node.material_missing(&"log") > 0:
+					var bp_p: Vector2 = bp_node.interact_point()
+					out.append(_candidate("deliver_log", bp_node, bp_p, "", bp_node.global_position + Vector2(0, -44), 2))
+					if player.position.distance_to(bp_p) <= interaction_radius:
+						near_site = true
 		for pit in get_tree().get_nodes_in_group("pit_saws"):
 			var p: Vector2 = pit.interact_point()
 			if pit.can_dig():
@@ -953,6 +976,7 @@ func _all_candidates() -> Array:
 	_plot_candidates(out)
 	_water_candidates(out)
 	_colonist_candidates(out)
+	_voyage_candidates(out)
 	for tree in get_tree().get_nodes_in_group("trees"):
 		if tree.is_standing():
 			out.append(_candidate("tree", tree, tree.position, "E / click: Chop", tree.position + Vector2(0, -36)))
@@ -1187,12 +1211,19 @@ func _all_candidates() -> Array:
 			out.append(_candidate("take_back_plank", b, p, "", b.global_position + Vector2(0, -44)))
 		elif not player.hands_occupied() and b.can_cancel():
 			out.append(_candidate("cancel_blueprint", b, p, "", b.global_position + Vector2(0, -44)))
+		elif b.is_mine_site():
+			# (a mine entrance is dug, not hammered)
+			out.append(_candidate("mine_site_note", b, p, "", b.global_position + Vector2(0, -44)))
 		else:
 			out.append(_candidate("hammer", b, p, "E / click: Hammer", b.global_position + Vector2(0, -44)))
-	# Crates (inside a building): berries in, berries out.
+	# Rocky mounds: E, or a click from anywhere, opens the mound's panel (where the mine is ordered).
+	for mound in get_tree().get_nodes_in_group("rocky_mounds"):
+		var near_side: Vector2 = mound.global_position + Vector2(0.0, 8.0)
+		out.append(_candidate("mound_close" if mound.panel.is_open else "mound_open", mound, near_side, "", mound.global_position + Vector2(0, -40), 0))
+	# Crates: E (or a click) opens the inventory panel, and closes it again.
 	for crate in get_tree().get_nodes_in_group("crates"):
 		var cp: Vector2 = crate.interact_point()
-		out.append(_candidate("crate_use", crate, cp, "", crate.global_position + Vector2(0, -34)))
+		out.append(_candidate("crate_close" if crate.is_panel_open() else "crate_use", crate, cp, "", crate.global_position + Vector2(0, -40)))
 	# With berries in the basket, E on empty ground eats one (anything nearer to act on wins).
 	if (player.held_tool == &"basket" and player.basket_berries > 0) or player.held_tool == &"berry" or player.held_tool == &"flatbread":
 		out.append(_candidate("eat", null, player.position, "", player.position + Vector2(0, -24), 0))
@@ -1269,6 +1300,10 @@ func _do(c: Dictionary) -> void:
 		player.end_chop_session()
 	var msg: String = ""
 	match kind:
+		"board_boat":
+			msg = Voyage.instance.board_beached_boat() if Voyage.instance != null else ""
+		"board_ship":
+			msg = Voyage.instance.board_docked_ship() if Voyage.instance != null else ""
 		"tree":
 			msg = player.request_chop(c["node"])
 		"pit_dig":
@@ -1278,7 +1313,7 @@ func _do(c: Dictionary) -> void:
 		"pit_hammer":
 			msg = player.request_hammer_pit(c["node"])
 		"log":
-			# (a log is heavy: a tool in his hands is put away or set down first, anything else says "Hands full")
+			# (a log is heavy: a tool in his hands is set down first, anything else says "Hands full")
 			if c["node"].logs_ready <= 0:
 				msg = "Someone else is taking this log"
 			else:
@@ -1332,10 +1367,16 @@ func _do(c: Dictionary) -> void:
 			msg = player.request_enter(c["node"])
 		"leave":
 			msg = player.request_leave()
+		"mound_open":
+			c["node"].panel.open()
+		"mound_close":
+			c["node"].panel.close()
+		"mine_site_note":
+			msg = load("res://scripts/mine_site.gd").TEXT_COLONIST_DIGS
 		"crate_use":
-			msg = player.use_crate(c["node"])
-		"crate_cycle":
-			msg = player.crate_cycle(c["node"])
+			c["node"].open_panel()
+		"crate_close":
+			c["node"].close_panel()
 		"sleep_floor":
 			msg = player.request_sleep_outside()
 		"dig":
@@ -1396,6 +1437,8 @@ func _do(c: Dictionary) -> void:
 			msg = player.take_stone(c["node"])
 		"deliver_stone":
 			msg = player.deliver_stone(c["node"])
+		"deliver_log":
+			msg = player.deliver_log(c["node"])
 		"forge_repair":
 			msg = c["node"].press_repair(player)
 		"forge_smelt":
