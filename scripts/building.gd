@@ -170,6 +170,7 @@ func _setup_pier() -> void:
 	add_to_group("piers")
 	remove_from_group("build_blockers")
 	shape.set_deferred("disabled", true)
+	NavGrid.touch.call_deferred(self)
 
 func _pier_rect() -> Rect2:
 	var cells: Array[Vector2i] = pier_cells()
@@ -254,6 +255,7 @@ func _ready() -> void:
 	shape.position = Vector2(0.5, -base.size.y * 0.5)
 	if indoor_flat:
 		shape.set_deferred("disabled", true)
+		NavGrid.touch.call_deferred(self)
 	if starts_built:
 		state = State.BUILT
 		build_progress = BUILD_HITS

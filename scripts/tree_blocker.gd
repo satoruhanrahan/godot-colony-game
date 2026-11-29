@@ -16,3 +16,4 @@ func _on_child_leaving(child: Node) -> void:
 func _check() -> void:
 	if is_inside_tree() and not shape.disabled and not get_parent().has_node("Trunk"):
 		shape.set_deferred("disabled", true)
+		NavGrid.touch.call_deferred(get_parent())

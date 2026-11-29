@@ -597,7 +597,8 @@ func _auto_walk(delta: float) -> void:
 			_arrived()
 
 func _walk_to(point: Vector2, new_state: State) -> void:
-	waypoints = Footprints.path_around(Footprints.base_rects(get_tree()), position, point, path_margin)
+	# (the corner rule alone, as always, from what lies along the way: nav_grid.gd)
+	waypoints = Footprints.path_around(Footprints.base_rects(get_tree()), position, point, path_margin) if NavGrid.old_path else NavGrid.world().corner_route(position, point, path_margin)
 	state = new_state
 
 func _arrived() -> void:

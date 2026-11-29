@@ -328,7 +328,7 @@ func _begin_sleep(reason: int) -> void:
 	var found = BedFinder.choose(get_tree(), _worker, _worker.position, null, _bed_avoid, false)
 	if found != null and found.reserve(_worker):
 		bed = found
-		_path = Footprints.path_around(Footprints.base_rects(get_tree()), _worker.position, bed.sleep_spot_world(), PATH_MARGIN)
+		_path = Footprints.path_around(Footprints.base_rects(get_tree()), _worker.position, bed.sleep_spot_world(), PATH_MARGIN) if NavGrid.old_path else NavGrid.world().corner_route(_worker.position, bed.sleep_spot_world(), PATH_MARGIN)
 		_walk_time = 0.0
 		_walking_to_bed = true
 		_worker.play("walk")

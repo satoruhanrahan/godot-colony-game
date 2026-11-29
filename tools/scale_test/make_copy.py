@@ -63,6 +63,7 @@ TIMED = [
     ("water_map.gd", "route", True),
     ("colonist.gd", "_start_wander", False), ("colonist.gd", "_can_stand_at", True), ("colonist.gd", "_schedule_tick", False), ("ground_placement.gd", "find_free_ground_near", True),
     ("interaction.gd", "_candidates", True), ("interaction.gd", "_water_cell", True), ("colonist_order_ai.gd", "try_take_work", True),
+    ("nav_grid.gd", "route", True), ("nav_grid.gd", "corner_route", True), ("nav_grid.gd", "fine_route", True), ("walk_route.gd", "ask", True), ("walk_route.gd", "keep", True),
 ]
 
 

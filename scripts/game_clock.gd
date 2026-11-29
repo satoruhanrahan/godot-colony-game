@@ -27496,3 +27496,10 @@ func _self_check_world55() -> void:
 	add_child(check)
 	await check.run(self)
 	check.queue_free()
+
+# World 56: the navigation grid (stage 2 of the scale-up): the grid against a recomputation, the new walks against the old planner's, replanning, doors (nav_check.gd).
+func _self_check_world56() -> void:
+	var check: Node = load("res://scripts/nav_check.gd").new()
+	add_child(check)
+	await check.run(self)
+	check.queue_free()

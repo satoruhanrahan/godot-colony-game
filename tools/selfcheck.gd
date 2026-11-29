@@ -40,6 +40,10 @@ func _ready() -> void:
 		# whatever the world did, the spatial index must still agree with a full scan of the groups and of the water
 		var wrong: Array = SpatialIndex.world().check(get_tree()) + SpatialIndex.check_water()
 		print("INDEX CHECK after world %s: %d difference(s)" % [n, wrong.size()])
+		var grid: Array = NavGrid.world().check(get_tree())
+		print("NAV GRID CHECK after world %s: %d difference(s)" % [n, grid.size()])
+		if not grid.is_empty():
+			print("SELF-CHECK: {NG} the navigation grid after world %s: %s FAIL" % [n, str(grid.slice(0, 5))])
 		if not wrong.is_empty():
 			print("SELF-CHECK: {IX} the spatial index after world %s: %s FAIL" % [n, str(wrong.slice(0, 5))])
 	print("XTEST DONE")

@@ -120,6 +120,10 @@ var _overlay: ColorRect = null
 var _mat: ShaderMaterial = null
 var _bar: Node2D = null
 var _nav: AStarGrid2D = null
+# Goes up when the floor changes (a cell dug, a save loaded): walkers plan again, and the ways that were not there are asked for anew.
+var nav_version: int = 0
+var _no_way: Dictionary = {}   # [from cell, to cell] -> the nav_version it was found missing at
+var searches: int = 0
 var _drip_left: float = 3.0
 # The light now: cell -> how lit (0 .. 1), after the daylight, the torches and the one in the hands (and the walls that touch lit floor).
 var lit: Dictionary = {}
@@ -368,6 +372,7 @@ func reachable_floor() -> Dictionary:
 	return seen_cells
 
 func _build_nav() -> void:
+	nav_version += 1
 	_nav = AStarGrid2D.new()
 	_nav.region = Rect2i(0, 0, cols, rows)
 	_nav.cell_size = Vector2.ONE
@@ -388,8 +393,13 @@ func path_world(from: Vector2, to: Vector2) -> Array[Vector2]:
 	var b: Vector2i = cell_of(to)
 	if _nav == null or not walkable(a) or not walkable(b):
 		return out
+	if not NavGrid.old_path and int(_no_way.get([a, b], -1)) == nav_version:
+		return out
+	searches += 1
 	for c in _nav.get_id_path(a, b):
 		out.append(cell_centre(c))
+	if out.is_empty():
+		_no_way[[a, b]] = nav_version
 	return out
 
 var _seen_dirty: bool = false  # (kept for older callers: the mask is rebuilt when it is set)
@@ -793,6 +803,7 @@ func dig_cell(c: Vector2i) -> int:
 		_update_lights()
 	if _nav != null:
 		_nav.set_point_solid(c, false)
+		nav_version += 1
 	var Items = load("res://scripts/items.gd")
 	var parent: Node = get_parent()
 	var at: Vector2 = cell_centre(c) + Vector2(0.0, 8.0)
@@ -1458,6 +1469,7 @@ func load_state(d: Dictionary) -> void:
 			dug[c] = true
 			if _nav != null:
 				_nav.set_point_solid(c, false)
+				nav_version += 1
 	# the ore left (a dug ore cell lost its ore above; the rest keeps the saved amounts)
 	for e in d.get("ore", []):
 		var oc := Vector2i(int(e[0]), int(e[1]))

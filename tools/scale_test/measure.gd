@@ -303,6 +303,8 @@ func _paths() -> void:
 				cur = wp
 			through += 1 if hit else 0
 		out[name_text + "_walk_paths_through_obstacles"] = "%d of %d" % [through, checked]
+	if ResourceLoader.exists("res://scripts/nav_grid.gd"):
+		_nav_measures(out)
 	result["paths"] = out
 
 # --- A6: saving ------------------------------------------------------------------------------------------------------
@@ -527,7 +529,7 @@ func _sample(seconds: float, each: Callable = Callable()) -> Dictionary:
 	var by: Dictionary = Prof.stop(frame.size())
 	var f: Dictionary = _stats(frame)
 	return {"frames": frame.size(), "frame_ms": f, "fps": snappedf(1000.0 / maxf(0.001, f["mean"]), 0.1), "render_cpu_ms": _stats(cpu)["mean"], "render_gpu_ms": _stats(gpu)["mean"],
-		"process_ms": _stats(script)["mean"], "physics_ms": _stats(physics)["mean"], "draw_calls": _stats(draws)["mean"], "timed": _top(by, 25)}
+		"process_ms": _stats(script)["mean"], "physics_ms": _stats(physics)["mean"], "draw_calls": _stats(draws)["mean"], "timed": _top(by, 80)}
 
 func _render() -> void:
 	var player: Node2D = world.get_node("MainCharacter")
@@ -768,3 +770,55 @@ func _lookups() -> void:
 	calls["draw 400 marks (per frame)"] = _old_new(func() -> void: marks._update_marks())
 	out["calls"] = calls
 	result["lookups"] = out
+
+# --- Stage 2: the navigation grid: building it, keeping it, asking it (appended to the path measurement) --------------------
+
+func _nav_measures(out: Dictionary) -> void:
+	var tree: SceneTree = get_tree()
+	var Nav = load("res://scripts/nav_grid.gd")
+	var friend: Node = tree.get_first_node_in_group("colonists")
+	var margin: float = friend.path_margin
+	var grid = Nav.world()
+	var built = Nav.new()
+	var mem0: int = OS.get_static_memory_usage()
+	built.rebuild(tree)
+	var mem1: int = OS.get_static_memory_usage()
+	out["grid_solids"] = built.solid_count()
+	out["grid_cells_listed"] = built._cells.size()
+	out["grid_memory_kb"] = snappedf((mem1 - mem0) / 1024.0, 0.1)
+	out["grid_build_ms"] = _time(func() -> void: built.rebuild(tree), 7)
+	# one change: a solid thing taken out and put back (two updates), timed over many
+	var some: Array = tree.get_nodes_in_group("trees").slice(0, 50)
+	out["update_ms"] = _time(func() -> void:
+		for n in some:
+			grid.forget(n)
+			grid.sync(n), 7) / (2.0 * some.size())
+	for long in [false, true]:
+		var pairs: Array = _pairs(1000, long)
+		var name_text: String = "long" if long else "short"
+		for count in [1, 10, 100, 1000]:
+			var t0: int = Time.get_ticks_usec()
+			var done: int = 0
+			for i in count:
+				var pair: Array = pairs[i % pairs.size()]
+				grid.route(pair[0], pair[1], margin)
+				done += 1
+				if _ms(t0) > 30000.0:
+					break
+			out["%s_nav_%d_ms" % [name_text, count]] = snappedf(_ms(t0) * float(count) / float(done), 0.001)
+	var fine_before: int = Nav.fine_routes
+	var pairs_f: Array = _pairs(200, false)
+	var t1: int = Time.get_ticks_usec()
+	for p in pairs_f:
+		grid.fine_route(p[0], p[1], margin)
+	out["fine_route_short_ms"] = snappedf(_ms(t1) / pairs_f.size(), 0.001)
+	# the mine's floor grid
+	var entrance: Node = tree.get_first_node_in_group("mine_entrances")
+	if entrance != null:
+		var mine: Node = entrance.get_interior()
+		out["mine_cells"] = mine.cols * mine.rows
+		out["mine_grid_build_ms"] = _time(func() -> void: mine._build_nav(), 7)
+		out["mine_update_ms"] = _time(func() -> void:
+			for i in 200:
+				mine._nav.set_point_solid(Vector2i(2 + i % 20, 2), true)
+				mine._nav.set_point_solid(Vector2i(2 + i % 20, 2), false), 5) / 400.0

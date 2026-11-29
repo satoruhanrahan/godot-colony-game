@@ -849,17 +849,21 @@ func on_room_closed(door: Vector2) -> void:
 	waypoints_reset()
 
 # The way to `point` from where he stands: over the floor cells in the mine (never through rock), the usual path outdoors and in a building's room.
-func _plan(point: Vector2) -> Array[Vector2]:
+func _plan(point: Vector2, fresh: bool = false) -> Array[Vector2]:
 	var mine: MineInterior = MineInterior.at_point(c.position)
 	if mine != null:
-		return mine.walk_path(c.position, point)
-	var path: Array[Vector2] = c._path_to(point)
-	# (The walls of a room are not obstacles: the places a path turns at are kept on the floor.)
+		return c._route.ask(c, c.position, c.waypoints, point, func(from: Vector2) -> Array[Vector2]: return mine.walk_path(from, point), fresh)
 	var floor_room: Node2D = room_here()
-	if floor_room != null:
-		for i in path.size():
-			path[i] = floor_room.clamp_walk(path[i])
-	return path
+	if floor_room == null:
+		return c._path_to(point, fresh)
+	# (The walls of a room are not obstacles: the places a path turns at are kept on the floor.)
+	return c._route.ask(c, c.position, c.waypoints, point, func(from: Vector2) -> Array[Vector2]:
+		var path: Array[Vector2] = c._compute_walk(from, point)
+		# (the room may have been taken down while he waited for his turn to plan)
+		if is_instance_valid(floor_room):
+			for i in path.size():
+				path[i] = floor_room.clamp_walk(path[i])
+		return path, fresh)
 
 func _go_local(point: Vector2, delta: float, mult: float = 1.0) -> bool:
 	_replan -= delta
@@ -878,7 +882,7 @@ func _go_local(point: Vector2, delta: float, mult: float = 1.0) -> bool:
 	if c._is_stuck(delta):
 		# Stuck behind something: plan again, and a little to the side.
 		stuck_events += 1
-		c.waypoints = _plan(point + Vector2(randf_range(-8.0, 8.0), randf_range(-8.0, 8.0)))
+		c.waypoints = _plan(point + Vector2(randf_range(-8.0, 8.0), randf_range(-8.0, 8.0)), true)
 		c._reset_stuck()
 	return arrived
 
@@ -973,7 +977,7 @@ func _fear_walk_to(delta: float, player: Node2D, pp: Vector2, give_way: bool) ->
 	if c._is_stuck(delta):
 		var other: Vector2 = _fear_target(pp, stop, true)
 		c.target_point = other
-		c.waypoints = c._path_to(other)
+		c.waypoints = c._path_to(other, true)
 		c._reset_stuck()
 
 # A place about `stop` from `pp` on his own side, outside every door strip and not on another colonist; with none free he stays where he is (never on the player).
@@ -1122,7 +1126,7 @@ func _follow(delta: float, player: Node2D) -> void:
 	c.pose_walk()
 	c._follow_path(delta, mult)
 	if c._is_stuck(delta):
-		c.waypoints = c._path_to(_follow_target(pp, true))
+		c.waypoints = c._path_to(_follow_target(pp, true), true)
 		c._reset_stuck()
 
 # A place near the player on his own side, outside every door strip and not on another colonist.

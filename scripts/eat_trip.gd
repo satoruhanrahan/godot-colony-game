@@ -134,8 +134,11 @@ func _finish() -> void:
 
 # --- Walking helpers -----------------------------------------------------------------------------------------
 
+# His way on this trip, kept until something changes (walk_route.gd).
+var _route := WalkRoute.new()
+
 func _path_to(point: Vector2) -> Array[Vector2]:
-	return Footprints.path_around(Footprints.base_rects(get_tree()), who.position, point, path_margin)
+	return NavGrid.walk(get_tree(), who.position, point, path_margin)
 
 func _path_length(to: Vector2) -> float:
 	var length: float = 0.0
@@ -150,7 +153,7 @@ func _reset_stuck() -> void:
 	_best_distance = INF
 
 func _is_stuck(delta: float) -> bool:
-	if waypoints.is_empty():
+	if waypoints.is_empty() or _route.standing:
 		return false
 	var d: float = who.position.distance_to(waypoints[0])
 	if d < _best_distance - 0.5:
@@ -162,6 +165,9 @@ func _is_stuck(delta: float) -> bool:
 
 # Walks the waypoints; true once the last one is reached.
 func _follow(delta: float) -> bool:
+	waypoints = _route.keep(self, who.position, waypoints, delta)
+	if _route.standing:
+		return false
 	if waypoints.is_empty():
 		return true
 	var target: Vector2 = waypoints[0]
@@ -174,12 +180,13 @@ func _follow(delta: float) -> bool:
 	WaterMap.walked(who, who.position.distance_to(before))
 	if who.position.distance_to(target) < 0.01:
 		waypoints.remove_at(0)
+		waypoints = _route.used_up(waypoints)
 		# (The next waypoint is a new goal: a detour round something is no "no progress".)
 		_reset_stuck()
 	return waypoints.is_empty()
 
 func _walk_to(point: Vector2) -> void:
-	waypoints = _path_to(point)
+	waypoints = _route.ask(self, who.position, waypoints, point, func(from: Vector2) -> Array[Vector2]: return NavGrid.walk(get_tree(), from, point, path_margin), true)
 	_walk_time = 0.0
 	_reset_stuck()
 	who.play("walk")

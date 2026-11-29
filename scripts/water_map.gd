@@ -492,6 +492,38 @@ static func rect_has_deep(rect: Rect2) -> bool:
 static func line_clear(a: Vector2, b: Vector2, margin: float = 4.0) -> bool:
 	if not active:
 		return true
+	# (no sea in any tile the line or its sides pass through: nothing to sample. Most walks are far from the sea.)
+	if not sea_near_line(a, b, absf(margin) + 0.5):
+		return true
+	return line_clear_sampled(a, b, margin)
+
+# Is there sea (or the end of the map) in any tile within `pad` px of the straight line?
+static func sea_near_line(a: Vector2, b: Vector2, pad: float) -> bool:
+	var lo: float = minf(a.x, b.x) - pad
+	var hi: float = maxf(a.x, b.x) + pad
+	var dx: float = b.x - a.x
+	for tx in range(floori(lo / TILE), floori(hi / TILE) + 1):
+		var y0: float = a.y
+		var y1: float = b.y
+		if absf(dx) > 0.0001:
+			var t0: float = clampf((tx * TILE - pad - a.x) / dx, 0.0, 1.0)
+			var t1: float = clampf(((tx + 1) * TILE + pad - a.x) / dx, 0.0, 1.0)
+			y0 = a.y + (b.y - a.y) * t0
+			y1 = a.y + (b.y - a.y) * t1
+		var column: int = tx - origin.x
+		for ty in range(floori((minf(y0, y1) - pad) / TILE), floori((maxf(y0, y1) + pad) / TILE) + 1):
+			var row: int = ty - origin.y
+			if column < 0 or row < 0 or column >= cols or row >= rows:
+				return true
+			var kind: int = tiles[row * cols + column]
+			if kind == SEA or kind == DEEP:
+				return true
+	return false
+
+# The line sampled every 4 px, both sides: the exact test (the self-check compares it with the quick one).
+static func line_clear_sampled(a: Vector2, b: Vector2, margin: float = 4.0) -> bool:
+	if not active:
+		return true
 	var d: Vector2 = b - a
 	var length: float = d.length()
 	if length < 0.01:

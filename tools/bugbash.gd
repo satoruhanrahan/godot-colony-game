@@ -757,6 +757,9 @@ func _check_index() -> void:
 		return
 	_index_wait = 5
 	index_checks += 1
+	var grid: Array = NavGrid.world().check(get_tree())
+	if not grid.is_empty():
+		flag("errors", "navigation grid", "the navigation grid differs from a recomputation (%d): %s" % [grid.size(), str(grid.slice(0, 3))])
 	var wrong: Array = SpatialIndex.world().check(get_tree()) + SpatialIndex.check_water()
 	if not wrong.is_empty():
 		flag("errors", "spatial index", "the spatial index differs from a full scan (%d): %s" % [wrong.size(), str(wrong.slice(0, 3))])

@@ -405,6 +405,7 @@ func _apply_stage() -> void:
 	half_dug_sprite.visible = stage == Stage.HALF_DUG
 	static_sprite.visible = built
 	shape.set_deferred("disabled", not built)
+	NavGrid.touch.call_deferred(self)
 
 # --- Loading -------------------------------------------------------------------------
 

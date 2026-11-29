@@ -880,7 +880,7 @@ func _replan_home() -> void:
 		waypoints.clear()
 		_go_sleep_outside()
 		return
-	waypoints = _path_to(home.door_position())
+	waypoints = _path_to(home.door_position(), true)
 	_reset_stuck()
 
 func _sleep_outside() -> void:
@@ -1194,7 +1194,7 @@ func carry_walk_to(point: Vector2, delta: float, speed_multiplier: float = 1.0) 
 	if _carry_replan <= 0.0 or waypoints.is_empty():
 		_carry_replan = 0.25
 		waypoints = _path_to(point) if position.distance_to(point) > 0.5 else ([] as Array[Vector2])
-	elif waypoints.size() == 1:
+	elif waypoints.size() == 1 and not _route.waiting():
 		waypoints[0] = point
 	var before: Vector2 = position
 	if not waypoints.is_empty():
@@ -1320,7 +1320,7 @@ func _plan_follow_path(jitter: bool = false) -> void:
 		var point: Vector2 = (centre + away.rotated(angle) * reach).round()
 		if _can_stand_at(point) and not _crowded(point):
 			target_point = point
-			waypoints = _path_to(point)
+			waypoints = _path_to(point, jitter)
 			return
 	# Nowhere good found: walk straight at him (the stuck check will try again).
 	target_point = centre
@@ -1371,7 +1371,7 @@ func _reset_stuck() -> void:
 
 # True once he has made no progress towards his next waypoint for STUCK_SECONDS.
 func _is_stuck(delta: float) -> bool:
-	if waypoints.is_empty():
+	if waypoints.is_empty() or _route.standing:
 		return false
 	var d: float = position.distance_to(waypoints[0])
 	if d < best_distance - 0.5:
@@ -1381,8 +1381,14 @@ func _is_stuck(delta: float) -> bool:
 	stuck_time += delta
 	return stuck_time >= STUCK_SECONDS
 
-func _path_to(point: Vector2) -> Array[Vector2]:
-	return Footprints.path_around(Footprints.base_rects(get_tree()), position, point, path_margin)
+# HIS WAY, kept until something changes (walk_route.gd): the waypoints to `point`. `fresh` plans a new one whatever (he is stuck).
+var _route := WalkRoute.new()
+
+func _path_to(point: Vector2, fresh: bool = false) -> Array[Vector2]:
+	return _route.ask(self, position, waypoints, point, _compute_walk.bind(point), fresh)
+
+func _compute_walk(from: Vector2, point: Vector2) -> Array[Vector2]:
+	return NavGrid.walk(get_tree(), from, point, path_margin)
 
 # --- The idle notice ------------------------------------------------------------------------------------------------------------------------------------
 
@@ -1648,6 +1654,11 @@ func _can_stand_at(point: Vector2) -> bool:
 # Walks the waypoints in order; true once the last one is reached. A tired colonist walks slower
 # (the Rest meter's speed share).
 func _follow_path(delta: float, speed_multiplier: float = 1.0) -> bool:
+	# (the way he waited for, or a new one if his no longer holds)
+	waypoints = _route.keep(self, position, waypoints, delta)
+	if _route.standing:
+		pose_idle()
+		return false
 	if waypoints.is_empty():
 		return true
 	var target: Vector2 = waypoints[0]
@@ -1660,6 +1671,7 @@ func _follow_path(delta: float, speed_multiplier: float = 1.0) -> bool:
 	WaterMap.walked(self, position.distance_to(before))
 	if position.distance_to(target) < 0.01:
 		waypoints.remove_at(0)
+		waypoints = _route.used_up(waypoints)
 		# (The next waypoint is a new goal: a detour round something is no "no progress".)
 		_reset_stuck()
 	return waypoints.is_empty()

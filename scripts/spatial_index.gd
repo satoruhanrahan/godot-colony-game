@@ -133,7 +133,7 @@ static func solid_reach(node: Node2D) -> float:
 func add(node: Node2D) -> void:
 	var id: int = node.get_instance_id()
 	if _entries.has(id):
-		remove(node)
+		_drop(node)
 	var entry: Dictionary = {"node": node, "keys": {}, "inside": {}}
 	_entries[id] = entry
 	for kind in kinds_of(node):
@@ -142,6 +142,9 @@ func add(node: Node2D) -> void:
 			_big[id] = node
 		if kind == "logs" and node.log_node() != null:
 			_trunks[node.log_node().get_instance_id()] = node
+	# (the navigation grid hears of every solid thing through the index of the running game)
+	if self == _world:
+		NavGrid.world().sync(node)
 
 func _list(entry: Dictionary, id: int, kind: String, pos: Vector2) -> void:
 	var inside: bool = Rooms.is_interior_point(pos)
@@ -173,6 +176,12 @@ func _unlist(entry: Dictionary, id: int, kind: String) -> void:
 			_buckets[kind].erase(bucket)
 
 func remove(node: Node2D) -> void:
+	_drop(node)
+	if self == _world:
+		NavGrid.world().forget(node)
+
+# Out of the lists (the grid is not told: add() puts it straight back).
+func _drop(node: Node2D) -> void:
 	var id: int = node.get_instance_id()
 	var entry = _entries.get(id)
 	if entry == null:
@@ -196,6 +205,9 @@ func move(node: Node2D) -> void:
 		if bucket_of(pos) != entry["keys"][kind] or Rooms.is_interior_point(pos) != entry["inside"][kind]:
 			_unlist(entry, id, kind)
 			_list(entry, id, kind, pos)
+	# (a solid thing that moves or turns, however little, blocks somewhere else)
+	if self == _world and (entry["keys"].has("trees") or entry["keys"].has("build_blockers")):
+		NavGrid.world().sync(node)
 
 func size_of(kind: String) -> int:
 	return _all[kind].size() if _all.has(kind) else 0

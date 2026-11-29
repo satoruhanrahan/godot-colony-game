@@ -547,3 +547,76 @@ Reading the tables:
 
 ### For stage 2: where the walk planner gathers obstacles
 `Footprints.base_rects(tree)` (`footprints.gd`) collects the collision rectangle of every solid thing and every tree on the map. It is called for every plan by `colonist.gd` `_path_to`, `main_character.gd` `_walk_to`, `eat_trip.gd`, `worker_rest.gd` `_begin_sleep`, for rooms by `building_interior.gd` `solid_rects`, and by build mode's blocking check. `Footprints.path_around` then tests every rectangle for every leg. Stage 2 can ask the index for what lies in a corridor round the leg (`Footprints.base_rects_near`), widening it when the path leaves it; the water router (`WaterMap.route`, one grid over the whole map) is the other map-sized part.
+
+## Stage 2: kept walks and a navigation grid (done 2026-11-29)
+
+Goal: stop collecting every obstacle for every plan and planning again every half second. Measured with `python tools/scale_test/stage2_run.py`, then `stage2_summary.py --into`: before (commit `f8478eb`, stage 1) and after in turn, on frozen copies, same machine and settings, debug build, one run at a time.
+
+<!-- STAGE2 TABLES START -->
+### Colonists on the 1x map (quiet mode, debug build; medians of the rounds)
+
+| 1x map | 5 colonists before | after | 20 colonists before | after | 50 colonists before | after | 100 colonists before | after | 200 colonists before | after |
+|---|---|---|---|---|---|---|---|---|---|---|
+| frame ms, mean | 4.22 | 4.24 | 8.06 | 7.93 | 16.7 | 14.8 | 85.1 | 29.7 | 370 | 72.4 |
+| frame ms, median | 3.54 | 3.64 | 6.73 | 6.85 | 13.9 | 13.4 | 76.5 | 25.1 | 340 | 57.2 |
+| frame ms, 95th percentile | 4.43 | 4.51 | 9.89 | 8.68 | 28.8 | 27.2 | 177 | 65.9 | 619 | 155 |
+| frames per second | 237 | 236 | 124 | 126 | 59.9 | 67.6 | 11.8 | 33.7 | 2.70 | 13.8 |
+| colonist update, ms a frame | 0.74 | 0.77 | 2.37 | 2.31 | 7.79 | 5.95 | 68.2 | 14.7 | 320 | 46.6 |
+| cost per colonist, ms a frame | 0.15 | 0.15 | 0.12 | 0.12 | 0.16 | 0.12 | 0.68 | 0.15 | 1.60 | 0.23 |
+| walk planning, ms a frame (before `_path_to`; after `WalkRoute.ask` + `keep`) | 0.016 | 0.033 | 0.14 | 0.093 | 2.45 | 0.53 | 48.5 | 1.83 | 206 | 5.68 |
+| walk plans a frame | 0.030 | 0.010 | 0.17 | 0.020 | 0.65 | 0.20 | 5.97 | 0.56 | 14.7 | 1.40 |
+
+Frame ms (mean) of each round: 5 before: 4.33, 4.22, 3.76; 5 after: 4.24, 4.38, 3.81; 20 before: 8.06, 8.16, 7.37; 20 after: 7.97, 7.93, 7.31; 50 before: 16.7, 17.1, 16.4; 50 after: 14.8, 17.4, 14.4; 100 before: 71.0, 85.1, 91.0; 100 after: 27.4, 29.8, 29.7; 200 before: 346, 370, 370; 200 after: 72.5, 72.4, 71.7.
+
+Where 60 fps ends on the 1x map (interpolated between the counts measured, mean frame time): before: **about 50 colonists** (50 colonists: 16.7 ms a frame); after: **about 56 colonists** (50 colonists: 14.8 ms a frame).
+
+### Path queries and the grid (headless)
+
+|  | 1x before | after | 4x before | after | 16x before | after |
+|---|---|---|---|---|---|---|
+| 1,000 short walk queries, ms | 263 | 51.1 | 441 | 35.8 | 1188 | 33.4 |
+| 1,000 long walk queries, ms | 828 | 215 | 2568 | 458 | 8183 | 794 |
+
+| navigation grid | 1x | 4x | 16x |
+|---|---|---|---|
+| solid things listed | 19.0 | 129 | 645 |
+| grid build from nothing, ms | 0.12 | 0.86 | 5.46 |
+| grid memory, KB | 57.0 | 391 | 1940 |
+| one incremental update, ms | 0.004 | 0.004 | 0.004 |
+| one A* backup query (short), ms | 0.31 | 0.29 | 0.30 |
+| mine grid build, ms (1536 cells) | 0.12 | 0.11 | 0.12 |
+| one mine cell update, ms | 0.0002 | 0.0002 | 0.0002 |
+<!-- STAGE2 TABLES END -->
+
+Reading the tables:
+- **50 colonists run at 60 fps** (14.8 ms a frame, median of three rounds; one round was 17.4 ms, about 57 fps, so there is little to spare). Before stage 2 the same machine managed about 60 fps at 50 too (16.7 ms) on this day. Part B measured 36.9 ms and stage 1 measured 15.3 ms for 50 colonists on other days: compare before and after within this section only.
+- 60 fps now ends at about 56 colonists (about 50 before). The large gain is higher up: 100 colonists 85 to 30 ms a frame, 200 colonists 370 to 72 ms.
+- Walk planning at 100 colonists fell from 48.5 to 1.8 ms a frame. What is left at 50 is the order AI, the prompts (`interaction._process`, about 2 ms) and the progress overlays; at 200 the job search (`pick_for`, about 18 ms) is the largest single cost.
+- Colonist runs were measured on the 1x map only. Path queries and the grid were measured at 1x, 4x and 16x.
+
+### How walking works now
+- **The shape of a walk is the same rule as before** (`Footprints.path_around`: straight, round the corners of what is in the way, round the sea by the 16 px water grid). Movement is free, not cell to cell, so the rule was kept and only its input changed: `NavGrid` (`scripts/nav_grid.gd`) keeps every solid rectangle listed in 32 px cells, and a query looks at what is listed along each leg instead of collecting the whole map.
+- **An 8 px `AStarGrid2D`** (8 directions, no cutting corners), built for the neighbourhood of one query, is used only where the corner rule gave up and its way crosses something solid. Outdoors a walk is never "unreachable", as before.
+- **One function keeps the grid current:** `NavGrid.sync(node)` (also `touch` and `forget`), called by the spatial index when a thing is added, moved or removed, and after a collision shape is switched. `NavGrid.check()` compares the grid with a full recomputation; every self-check world, the bug-bash and world 56 run it.
+- **Where there is a grid:** one for the island and the building rooms (same coordinate space); the mine keeps its own 32 px, 4-direction `AStarGrid2D`, updated when a cell is dug, now with a version number and a cache of ways that are not there. There are no cost weights and no door state in the game, so there is no `set_cost`.
+- **Replanning** (`scripts/walk_route.gd`): a walker keeps his way until the goal changes, something changes along what is left of it (region versions, water, digging), he makes no headway for 1 s, or he is somewhere else than it leads (a door).
+- **Budget:** at most `PATH_QUERIES_PER_FRAME = 8` plans a frame, oldest first. A walker who waits keeps to his old way, or stands; he is never told he has arrived. No query is spread over several frames.
+- **Colonists and each other:** as before, they are not obstacles. They keep apart only where they stop (chosen spots, door strips), give way to the player when frightened, and keep a route clear of the player.
+- **Not changed:** the vessels' movement, build mode's "Would block the way" flood fill, job choice. `NavGrid.route_to_any` (several acceptable goals) exists, but jobs still choose their spot as before. The player and the old test workers use the corner rule without a kept route.
+- `BB_OLD_PATH=1` switches back to the old planner.
+
+### Differences from the old walking
+- Where the old rule would walk through something solid, the new one goes round.
+- A way is no longer planned again from every half second's position, so a few walks differ slightly: in world 56, 18 of 22 recorded walks stay within 0.5 px; the largest difference is 10.2 px on one walk across the map, where the old planner switches between two ways as its timer fires (the old planner against itself, timer shifted by a quarter second: 6.9 px). World 56 item 8 is marked FAIL by that measure.
+- Under load, a walker may start a few frames later.
+
+### Check results
+- World 56 (`scripts/nav_check.gd`): grid against recomputation after 10,000 random changes, no differences; 5,000 start and goal pairs reach the same end as the old planner's; a blueprint placed across a walk is replanned in 0.017 s; an unreachable mine goal is searched once and cached; doors and the mine work.
+- Path length (item 3): the settlement is random, and so is the result. In the last three runs 4,908 to 4,995 of 5,000 walks had identical points, none was more than 10% longer, and 0, 1 and 81 were more than 10% shorter (ways the A* grid took round something the old rule walked through). Item 3 allows 50 outside 10%, so the run with 81 is marked FAIL.
+- Item 4 (50 colonists, 10 game minutes) once recorded one colonist a few pixels inside a tree's base; six later runs recorded none. The cause was not identified.
+
+### Reproducing
+
+    python tools/scale_test/stage2_run.py               # about 45 minutes, quiet and headless
+    python tools/scale_test/stage2_summary.py --into
+    python tools/run_game.py check 56 --timeout 2700

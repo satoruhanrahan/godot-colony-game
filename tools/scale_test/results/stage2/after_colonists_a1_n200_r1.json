@@ -1,0 +1,1087 @@
+{
+ "name": "colonists_a1_n200",
+ "task": "colonists",
+ "area": 1,
+ "n": 200,
+ "mode": "quiet",
+ "seconds": 68.4,
+ "ok": true,
+ "script_errors": 0,
+ "first_errors": [],
+ "timed_out": false,
+ "launcher": [
+  "   at: cleanup (core/object/object.cpp:2536)",
+  "   at: clear (core/io/resource.cpp:822)",
+  "exit 0 after 68 s; output in C:\\Users\\Sator\\AppData\\Local\\Temp\\colony_scale\\s2out\\after\\colonists_a1_n200",
+  "processes: 1 started here, 0 of them still running",
+  "  your editor (left alone): 22768"
+ ],
+ "data": {
+  "area": 1,
+  "colony": {
+   "colonists": 200,
+   "counts": {
+    "berry_bushes": 10,
+    "boulders": 4,
+    "build_blockers": 249,
+    "cells": 1444,
+    "clay_deposits": 9,
+    "grass_patches": 12,
+    "ground_items": 319,
+    "land_cells": 294,
+    "land_square": 20,
+    "map": "38x38",
+    "nodes": 7083,
+    "objects": 12073,
+    "rocky_mounds": 1,
+    "trees": 611
+   },
+   "debug_guards_off": {
+    "draw_calls": 915.43,
+    "fps": 14.6,
+    "frame_ms": {
+     "max": 160.08,
+     "mean": 68.6,
+     "p50": 52.49,
+     "p95": 142.44
+    },
+    "frames": 88,
+    "physics_ms": 0.7,
+    "process_ms": 145.95,
+    "render_cpu_ms": 3.03,
+    "render_gpu_ms": 0.69,
+    "timed": {
+     "build_menu._process": [
+      0.0011,
+      1.0
+     ],
+     "build_mode._process": [
+      0.0014,
+      1.0
+     ],
+     "building._process": [
+      0.1655,
+      184.32
+     ],
+     "building_interior._process": [
+      0.0096,
+      9.0
+     ],
+     "camera_follow._process": [
+      0.0096,
+      1.0
+     ],
+     "campfire._process": [
+      0.0993,
+      11.0
+     ],
+     "character_animator.pose": [
+      0.8949,
+      233.11
+     ],
+     "character_animator.work_cycle": [
+      0.1898,
+      24.55
+     ],
+     "character_bars._process": [
+      1.0857,
+      1.0
+     ],
+     "clock_hud._process": [
+      0.0435,
+      1.0
+     ],
+     "colonist._can_stand_at": [
+      4.8184,
+      28.75
+     ],
+     "colonist._path_to": [
+      1.3394,
+      7.23
+     ],
+     "colonist._process": [
+      44.6125,
+      200.0
+     ],
+     "colonist._schedule_tick": [
+      1.4976,
+      200.0
+     ],
+     "colonist._start_wander": [
+      5.1558,
+      2.06
+     ],
+     "colonist_fear._process": [
+      0.1357,
+      200.0
+     ],
+     "colonist_list._process": [
+      0.0013,
+      1.0
+     ],
+     "colonist_order_ai.go": [
+      9.3817,
+      57.24
+     ],
+     "colonist_order_ai.tick": [
+      12.7311,
+      84.0
+     ],
+     "colonist_order_ai.try_take_work": [
+      16.0204,
+      116.0
+     ],
+     "colonist_picker._process": [
+      0.0874,
+      1.0
+     ],
+     "colony._process": [
+      0.1813,
+      1.0
+     ],
+     "crate._process": [
+      0.0504,
+      9.0
+     ],
+     "crate_panel._process": [
+      0.0043,
+      9.0
+     ],
+     "day_night_tint._process": [
+      0.0094,
+      1.0
+     ],
+     "designation_mode._process": [
+      0.1835,
+      1.0
+     ],
+     "dough_board._process": [
+      0.0014,
+      1.0
+     ],
+     "game_start._process": [
+      0.0451,
+      1.0
+     ],
+     "gangplank._process": [
+      0.0021,
+      1.0
+     ],
+     "grinding_stone._process": [
+      0.0485,
+      11.0
+     ],
+     "ground_placement.find_free_ground_near": [
+      0.6528,
+      0.05
+     ],
+     "held_slot._process": [
+      0.0515,
+      1.0
+     ],
+     "hover_names._process": [
+      0.142,
+      1.0
+     ],
+     "hud._process": [
+      0.0032,
+      1.0
+     ],
+     "hunger_bar_hud._draw": [
+      0.0051,
+      1.0
+     ],
+     "hunger_bar_hud._process": [
+      0.007,
+      1.0
+     ],
+     "hunger_meter._process": [
+      0.4876,
+      201.0
+     ],
+     "interaction._candidates": [
+      5.0277,
+      1.0
+     ],
+     "interaction._process": [
+      5.7661,
+      1.0
+     ],
+     "job_board.pick_for": [
+      15.5915,
+      12.11
+     ],
+     "letter_panel._process": [
+      0.001,
+      1.0
+     ],
+     "logistics.travel_cost": [
+      0.006,
+      5.27
+     ],
+     "main_character._physics_process": [
+      0.3594,
+      4.09
+     ],
+     "main_character._process": [
+      0.0088,
+      1.0
+     ],
+     "mine_guard._process": [
+      0.0071,
+      1.0
+     ],
+     "mine_interior._process": [
+      0.002,
+      1.0
+     ],
+     "mound_panel._process": [
+      0.001,
+      1.0
+     ],
+     "nav_grid.corner_route": [
+      3.9252,
+      1.38
+     ],
+     "nav_grid.fine_route": [
+      1.3813,
+      1.18
+     ],
+     "nav_grid.route": [
+      6.2085,
+      1.38
+     ],
+     "opening_hints._process": [
+      0.0838,
+      1.0
+     ],
+     "orders_panel._process": [
+      0.0932,
+      200.0
+     ],
+     "pause_menu._process": [
+      0.0039,
+      1.0
+     ],
+     "pit_saw._process": [
+      0.0015,
+      1.0
+     ],
+     "plot_manager._process": [
+      0.0038,
+      1.0
+     ],
+     "rest_bar_hud._draw": [
+      0.0124,
+      1.0
+     ],
+     "rest_bar_hud._process": [
+      0.0078,
+      1.0
+     ],
+     "rest_indicator._draw": [
+      0.6543,
+      200.88
+     ],
+     "rest_indicator._process": [
+      0.4975,
+      201.0
+     ],
+     "rest_meter._process": [
+      0.5802,
+      201.0
+     ],
+     "ship_hud._process": [
+      0.0398,
+      1.0
+     ],
+     "ship_manager._process": [
+      0.0292,
+      1.0
+     ],
+     "sleep_skip._process": [
+      0.009,
+      1.0
+     ],
+     "speech_bubbles._process": [
+      0.0087,
+      1.0
+     ],
+     "storage._process": [
+      0.0589,
+      9.0
+     ],
+     "toolbox._process": [
+      0.0012,
+      1.0
+     ],
+     "tree._process": [
+      0.6582,
+      0.06
+     ],
+     "ui._process": [
+      0.2896,
+      1.0
+     ],
+     "unlock_manager._process": [
+      0.0021,
+      1.0
+     ],
+     "walk_route.ask": [
+      1.3098,
+      7.23
+     ],
+     "walk_route.keep": [
+      5.6471,
+      59.65
+     ],
+     "water_layer._ambient": [
+      0.0236,
+      1.0
+     ],
+     "water_layer._ocean_ambient": [
+      0.0107,
+      1.0
+     ],
+     "water_layer._process": [
+      0.045,
+      1.0
+     ],
+     "water_map.route": [
+      0.0043,
+      0.06
+     ],
+     "work_overlay._draw": [
+      2.3667,
+      183.31
+     ],
+     "work_overlay._process": [
+      0.6197,
+      183.32
+     ],
+     "work_progress._process": [
+      0.2004,
+      1.0
+     ]
+    }
+   },
+   "dig_marks": 800,
+   "farm_cells": 526,
+   "jobs_after_warmup": {
+    "(no job)": 122,
+    "Bringing": 5,
+    "Building": 1,
+    "Carrying": 17,
+    "Chopping": 1,
+    "Delimbing": 24,
+    "Fetching": 21,
+    "Grinding": 4,
+    "Hammering": 5
+   },
+   "states_after_warmup": {
+    "FOLLOWING": 1,
+    "IDLE": 115,
+    "ORDERED": 79,
+    "WALKING": 5
+   },
+   "warmup_frames": 200,
+   "working": {
+    "draw_calls": 917.39,
+    "fps": 13.8,
+    "frame_ms": {
+     "max": 237.14,
+     "mean": 72.54,
+     "p50": 57.23,
+     "p95": 165.81
+    },
+    "frames": 276,
+    "physics_ms": 0.82,
+    "process_ms": 159.35,
+    "render_cpu_ms": 3.02,
+    "render_gpu_ms": 0.7,
+    "timed": {
+     "build_menu._process": [
+      0.0011,
+      1.0
+     ],
+     "build_mode._process": [
+      0.0014,
+      1.0
+     ],
+     "building._process": [
+      0.1722,
+      189.56
+     ],
+     "building_interior._process": [
+      0.0092,
+      9.0
+     ],
+     "camera_follow._process": [
+      0.0102,
+      1.0
+     ],
+     "campfire._process": [
+      0.1033,
+      11.0
+     ],
+     "character_animator.pose": [
+      0.8962,
+      229.13
+     ],
+     "character_animator.work_cycle": [
+      0.1935,
+      24.39
+     ],
+     "character_bars._process": [
+      1.0659,
+      1.0
+     ],
+     "clock_hud._process": [
+      0.0437,
+      1.0
+     ],
+     "colonist._can_stand_at": [
+      4.0023,
+      23.89
+     ],
+     "colonist._path_to": [
+      2.4758,
+      7.14
+     ],
+     "colonist._process": [
+      48.0046,
+      200.0
+     ],
+     "colonist._schedule_tick": [
+      1.491,
+      200.0
+     ],
+     "colonist._start_wander": [
+      4.4603,
+      1.73
+     ],
+     "colonist_fear._process": [
+      0.136,
+      200.0
+     ],
+     "colonist_list._process": [
+      0.0014,
+      1.0
+     ],
+     "colonist_order_ai.go": [
+      9.4626,
+      52.77
+     ],
+     "colonist_order_ai.tick": [
+      13.4952,
+      81.03
+     ],
+     "colonist_order_ai.try_take_work": [
+      18.4326,
+      119.0
+     ],
+     "colonist_picker._process": [
+      0.0949,
+      1.0
+     ],
+     "colonist_view_guard._process": [
+      0.0215,
+      1.0
+     ],
+     "colony._process": [
+      0.1881,
+      1.0
+     ],
+     "crate._process": [
+      0.0465,
+      9.0
+     ],
+     "crate_panel._process": [
+      0.004,
+      9.0
+     ],
+     "day_night_tint._process": [
+      0.0091,
+      1.0
+     ],
+     "designation_mode._process": [
+      0.1896,
+      1.0
+     ],
+     "dough_board._process": [
+      0.0013,
+      1.0
+     ],
+     "game_start._process": [
+      0.0454,
+      1.0
+     ],
+     "gangplank._process": [
+      0.0019,
+      1.0
+     ],
+     "grinding_stone._process": [
+      0.0524,
+      11.0
+     ],
+     "ground_placement.find_free_ground_near": [
+      0.4081,
+      0.03
+     ],
+     "held_item_guard._process": [
+      0.7814,
+      1.0
+     ],
+     "held_slot._process": [
+      0.0512,
+      1.0
+     ],
+     "hover_names._process": [
+      0.144,
+      1.0
+     ],
+     "hud._process": [
+      0.0061,
+      1.0
+     ],
+     "hunger_bar_hud._draw": [
+      0.0051,
+      1.0
+     ],
+     "hunger_bar_hud._process": [
+      0.0067,
+      1.0
+     ],
+     "hunger_meter._process": [
+      0.4873,
+      201.0
+     ],
+     "interaction._candidates": [
+      4.8057,
+      1.0
+     ],
+     "interaction._process": [
+      5.4682,
+      1.0
+     ],
+     "job_board.pick_for": [
+      18.2894,
+      13.95
+     ],
+     "letter_panel._process": [
+      0.0011,
+      1.0
+     ],
+     "logistics.travel_cost": [
+      0.0211,
+      17.55
+     ],
+     "main_character._physics_process": [
+      0.369,
+      4.2
+     ],
+     "main_character._process": [
+      0.0094,
+      1.0
+     ],
+     "mine_guard._process": [
+      0.0073,
+      1.0
+     ],
+     "mine_interior._process": [
+      0.0021,
+      1.0
+     ],
+     "mound_panel._process": [
+      0.0011,
+      1.0
+     ],
+     "nav_grid.corner_route": [
+      4.8224,
+      2.05
+     ],
+     "nav_grid.fine_route": [
+      1.7429,
+      1.46
+     ],
+     "nav_grid.route": [
+      7.5076,
+      2.05
+     ],
+     "opening_hints._process": [
+      0.0884,
+      1.0
+     ],
+     "orders_panel._process": [
+      0.0932,
+      200.0
+     ],
+     "pause_menu._process": [
+      0.0037,
+      1.0
+     ],
+     "pit_saw._process": [
+      0.0014,
+      1.0
+     ],
+     "plot_manager._process": [
+      0.0038,
+      1.0
+     ],
+     "rest_bar_hud._draw": [
+      0.0127,
+      1.0
+     ],
+     "rest_bar_hud._process": [
+      0.0081,
+      1.0
+     ],
+     "rest_indicator._draw": [
+      0.6626,
+      200.29
+     ],
+     "rest_indicator._process": [
+      0.5014,
+      201.0
+     ],
+     "rest_meter._process": [
+      0.5789,
+      201.0
+     ],
+     "ship_hud._process": [
+      0.0405,
+      1.0
+     ],
+     "ship_manager._process": [
+      0.0304,
+      1.0
+     ],
+     "sleep_skip._process": [
+      0.009,
+      1.0
+     ],
+     "speech_bubbles._process": [
+      0.009,
+      1.0
+     ],
+     "storage._process": [
+      0.0561,
+      9.0
+     ],
+     "toolbox._process": [
+      0.0012,
+      1.0
+     ],
+     "tree._process": [
+      0.2037,
+      0.45
+     ],
+     "ui._process": [
+      0.287,
+      1.0
+     ],
+     "unlock_manager._process": [
+      0.0022,
+      1.0
+     ],
+     "walk_route.ask": [
+      2.4451,
+      7.14
+     ],
+     "walk_route.keep": [
+      5.7632,
+      57.97
+     ],
+     "water_layer._ambient": [
+      0.025,
+      1.0
+     ],
+     "water_layer._ocean_ambient": [
+      0.0123,
+      1.0
+     ],
+     "water_layer._process": [
+      0.049,
+      1.0
+     ],
+     "water_map.route": [
+      0.0036,
+      0.07
+     ],
+     "work_overlay._draw": [
+      2.4533,
+      188.53
+     ],
+     "work_overlay._process": [
+      0.6503,
+      188.56
+     ],
+     "work_progress._process": [
+      0.215,
+      1.0
+     ]
+    }
+   },
+   "y_sort_off": {
+    "draw_calls": 684.14,
+    "fps": 7.3,
+    "frame_ms": {
+     "max": 529.52,
+     "mean": 137.14,
+     "p50": 103.29,
+     "p95": 405.29
+    },
+    "frames": 44,
+    "physics_ms": 0.83,
+    "process_ms": 291.29,
+    "render_cpu_ms": 2.08,
+    "render_gpu_ms": 0.39,
+    "timed": {
+     "build_menu._process": [
+      0.001,
+      1.0
+     ],
+     "build_mode._process": [
+      0.0014,
+      1.0
+     ],
+     "building._process": [
+      0.166,
+      185.0
+     ],
+     "building_interior._process": [
+      0.0096,
+      9.0
+     ],
+     "camera_follow._process": [
+      0.0096,
+      1.0
+     ],
+     "campfire._process": [
+      0.1051,
+      11.0
+     ],
+     "character_animator.pose": [
+      1.2385,
+      247.39
+     ],
+     "character_animator.work_cycle": [
+      0.1915,
+      20.91
+     ],
+     "character_bars._process": [
+      1.1116,
+      1.0
+     ],
+     "clock_hud._process": [
+      0.0455,
+      1.0
+     ],
+     "colonist._can_stand_at": [
+      6.2568,
+      38.36
+     ],
+     "colonist._path_to": [
+      4.4723,
+      12.52
+     ],
+     "colonist._process": [
+      84.5562,
+      200.0
+     ],
+     "colonist._schedule_tick": [
+      1.5525,
+      200.0
+     ],
+     "colonist._start_wander": [
+      6.632,
+      2.8
+     ],
+     "colonist_fear._process": [
+      0.1384,
+      200.0
+     ],
+     "colonist_list._process": [
+      0.0015,
+      1.0
+     ],
+     "colonist_order_ai.go": [
+      31.365,
+      60.2
+     ],
+     "colonist_order_ai.tick": [
+      36.6326,
+      85.68
+     ],
+     "colonist_order_ai.try_take_work": [
+      29.2976,
+      114.32
+     ],
+     "colonist_picker._process": [
+      0.093,
+      1.0
+     ],
+     "colonist_view_guard._process": [
+      0.0326,
+      1.0
+     ],
+     "colony._process": [
+      0.1817,
+      1.0
+     ],
+     "crate._process": [
+      0.0459,
+      9.0
+     ],
+     "crate_panel._process": [
+      0.0037,
+      9.0
+     ],
+     "day_night_tint._process": [
+      0.0092,
+      1.0
+     ],
+     "designation_mode._process": [
+      0.188,
+      1.0
+     ],
+     "dough_board._process": [
+      0.0012,
+      1.0
+     ],
+     "game_start._process": [
+      0.044,
+      1.0
+     ],
+     "gangplank._process": [
+      0.0022,
+      1.0
+     ],
+     "grinding_stone._process": [
+      0.0499,
+      11.0
+     ],
+     "ground_placement.find_free_ground_near": [
+      28.7647,
+      2.32
+     ],
+     "held_item_guard._process": [
+      0.7745,
+      1.0
+     ],
+     "held_slot._process": [
+      0.0558,
+      1.0
+     ],
+     "hover_names._process": [
+      0.1403,
+      1.0
+     ],
+     "hud._process": [
+      0.0087,
+      1.0
+     ],
+     "hunger_bar_hud._draw": [
+      0.0052,
+      1.0
+     ],
+     "hunger_bar_hud._process": [
+      0.007,
+      1.0
+     ],
+     "hunger_meter._process": [
+      0.4983,
+      201.0
+     ],
+     "interaction._candidates": [
+      4.7057,
+      1.0
+     ],
+     "interaction._process": [
+      5.3757,
+      1.0
+     ],
+     "job_board.pick_for": [
+      29.1618,
+      22.84
+     ],
+     "letter_panel._process": [
+      0.0011,
+      1.0
+     ],
+     "logistics.travel_cost": [
+      0.0161,
+      10.89
+     ],
+     "main_character._physics_process": [
+      0.5191,
+      6.32
+     ],
+     "main_character._process": [
+      0.009,
+      1.0
+     ],
+     "mine_guard._process": [
+      0.008,
+      1.0
+     ],
+     "mine_interior._process": [
+      0.002,
+      1.0
+     ],
+     "mound_panel._process": [
+      0.0012,
+      1.0
+     ],
+     "nav_grid.corner_route": [
+      17.6408,
+      7.77
+     ],
+     "nav_grid.fine_route": [
+      6.9819,
+      5.48
+     ],
+     "nav_grid.route": [
+      28.3829,
+      7.77
+     ],
+     "opening_hints._process": [
+      0.0872,
+      1.0
+     ],
+     "orders_panel._process": [
+      0.0963,
+      200.0
+     ],
+     "pause_menu._process": [
+      0.0038,
+      1.0
+     ],
+     "pit_saw._process": [
+      0.0013,
+      1.0
+     ],
+     "plot_manager._process": [
+      0.0043,
+      1.0
+     ],
+     "rest_bar_hud._draw": [
+      0.0127,
+      1.0
+     ],
+     "rest_bar_hud._process": [
+      0.0095,
+      1.0
+     ],
+     "rest_indicator._draw": [
+      0.6643,
+      199.91
+     ],
+     "rest_indicator._process": [
+      0.5322,
+      201.0
+     ],
+     "rest_meter._process": [
+      0.6177,
+      201.0
+     ],
+     "ship_hud._process": [
+      0.0404,
+      1.0
+     ],
+     "ship_manager._process": [
+      0.0296,
+      1.0
+     ],
+     "sleep_skip._process": [
+      0.0089,
+      1.0
+     ],
+     "speech_bubbles._process": [
+      0.0087,
+      1.0
+     ],
+     "storage._process": [
+      0.0553,
+      9.0
+     ],
+     "toolbox._process": [
+      0.0011,
+      1.0
+     ],
+     "tree._process": [
+      27.8154,
+      2.14
+     ],
+     "ui._process": [
+      0.2939,
+      1.0
+     ],
+     "unlock_manager._process": [
+      0.0027,
+      1.0
+     ],
+     "walk_route.ask": [
+      4.4209,
+      12.52
+     ],
+     "walk_route.keep": [
+      24.7611,
+      62.36
+     ],
+     "water_layer._ambient": [
+      0.0253,
+      1.0
+     ],
+     "water_layer._ocean_ambient": [
+      0.0118,
+      1.0
+     ],
+     "water_layer._process": [
+      0.0504,
+      1.0
+     ],
+     "water_map.route": [
+      0.0716,
+      1.18
+     ],
+     "work_overlay._draw": [
+      2.2905,
+      184.0
+     ],
+     "work_overlay._process": [
+      0.62,
+      184.0
+     ],
+     "work_progress._process": [
+      0.3081,
+      1.0
+     ]
+    }
+   }
+  },
+  "counts": {
+   "berry_bushes": 10,
+   "boulders": 4,
+   "build_blockers": 9,
+   "cells": 1444,
+   "clay_deposits": 9,
+   "grass_patches": 12,
+   "ground_items": 25,
+   "land_cells": 294,
+   "land_square": 20,
+   "map": "38x38",
+   "nodes": 781,
+   "objects": 3700,
+   "rocky_mounds": 1,
+   "trees": 11
+  },
+  "display": "Windows",
+  "enter_tree_ms": 617.147,
+  "first_frames_ms": 392.811,
+  "instantiate_ms": 1.643,
+  "n": 200,
+  "spawn_ms": 1201.524,
+  "task": "colonists"
+ }
+}
