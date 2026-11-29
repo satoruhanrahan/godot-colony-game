@@ -76,6 +76,8 @@ var _prev_working: bool = false
 var assist_cook = null
 # What the Farmer leaves alone for a while: phase (&"sow") or cell -> the time (seconds) until which it is skipped (farm_jobs.gd).
 var farm_skip: Dictionary = {}
+# What he was doing when the game was saved (world_saver.gd job_goal): taken up again at his first pick after loading.
+var resume_goal: Dictionary = {}
 # THE ONE HELD-ITEM SLOT (character_hands.gd): the tool in his hands (ColonistTools.held), a plank, the saw blade or an item (`carrying`) are all this one slot,
 # so he can never hold two things. `carrying` is a read-only view of it ({"kind", "amount"} for a carried item, {} for nothing or a tool).
 var hands: CharacterHands = null

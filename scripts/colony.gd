@@ -152,8 +152,14 @@ func _ready() -> void:
 	var letters_ui: Node = load("res://scripts/ship_hud.gd").new()
 	letters_ui.name = "ShipHud"
 	add_child(letters_ui)
-	# The player's friend arrives with the game (deferred: the scene is still being set up).
-	_spawn_colonists.call_deferred(1)
+	# The player's friend arrives with the game (deferred: the scene is still being set up). A loaded game brings its own people.
+	if get_parent().get("restoring") != true:
+		_spawn_colonists.call_deferred(1)
+
+func _exit_tree() -> void:
+	# (the counter is the UI's: it goes with the world, or every loaded game would leave one behind)
+	if is_instance_valid(count_label):
+		count_label.queue_free()
 
 func _unhandled_input(event: InputEvent) -> void:
 	# F9 (debug builds only) calls the ship at once.

@@ -38,12 +38,12 @@ JOBS = 8
 WORLDS_NEEDING_RENDERING = {53, 54}
 # Bug-bash scenarios that need rendering (none: they check logic and print).
 SCENARIOS_NEEDING_RENDERING = set()
-ALL_WORLDS = [n for n in range(2, 57) if n != 36]
+ALL_WORLDS = [n for n in range(2, 58) if n != 36]
 CHAIN_WORLDS = {2, 3, 4, 6, 21}
 LANDED_WORLDS = {45, 46, 47, 49, 50, 51, 52, 53, 54}
 BUGBASH_GROUPS = (
-    [("fixed", state, sc) for state in ("fresh", "big") for sc in ("1", "2,3,4,5,6,7", "8,9", "10,11", "12")]
-    + [("landed", "fresh", sc) for sc in ("1,2,3,4,5,6,7", "8,9,10,11", "12")]
+    [("fixed", state, sc) for state in ("fresh", "big") for sc in ("1", "2,3,4,5,6,7", "8,9", "10,11", "12", "13")]
+    + [("landed", "fresh", sc) for sc in ("1,2,3,4,5,6,7", "8,9,10,11", "12", "13")]
 )
 
 # --- Windows -------------------------------------------------------------------------------------------------
@@ -276,7 +276,9 @@ def parse_numbers(items):
 
 def world_run(n, out_dir, timeout):
     env = {"SEQ": str(n), "CHAIN": "1" if n in CHAIN_WORLDS else "0", "LANDED": "1" if n in LANDED_WORLDS else "0",
-           "BB_NO_FEAR": None if n == 51 else "1"}
+           "BB_NO_FEAR": None if n == 51 else "1",
+           # (the game autosaves: into this run's own folder, never the player's saves)
+           "BB_SAVE_DIR": os.path.join(out_dir, "saves_w%d" % n).replace("\\", "/")}
     if n == 54:
         env.update({"SUBVP": "1", "FIRST_SEED": "63115"})
     return Run("w%d" % n, ["res://tools/selfcheck.tscn"], mode_for(n in WORLDS_NEEDING_RENDERING), env, out_dir, timeout)
@@ -308,7 +310,8 @@ def bugbash_run(kind, state, scenarios, args):
     report = os.path.join(args.out, name + ".txt")
     landed = "1" if kind == "landed" else "0"
     env = {"BB_FIXED_START": "1", "BB_LANDED": landed, "BB_MINE": landed, "BB_STATES": state, "BB_SCENARIOS": scenarios,
-           "BB_SEED": os.environ.get("BB_SEED", "1"), "BB_LOG": report.replace("\\", "/")}
+           "BB_SEED": os.environ.get("BB_SEED", "1"), "BB_LOG": report.replace("\\", "/"),
+           "BB_SAVE_DIR": os.path.join(args.out, "saves_" + name).replace("\\", "/")}
     needs = bool(SCENARIOS_NEEDING_RENDERING & {int(s) for s in scenarios.split(",")})
     r = Run(name, ["res://tools/bugbash.tscn"], mode_for(needs), env, args.out, args.timeout)
     r.report = report
@@ -343,7 +346,9 @@ def cmd_bugbash(args):
 
 
 def cmd_scene(args):
-    r = Run("scene", [args.scene, *args.extra], mode_for(args.render), {}, args.out, args.timeout)
+    # (a scene that runs the game autosaves: into the run's own folder, never the player's saves)
+    saves = os.path.join(args.out, "saves_scene").replace("\\", "/")
+    r = Run("scene", [args.scene, *args.extra], mode_for(args.render), {"BB_SAVE_DIR": saves}, args.out, args.timeout)
     print("mode: %s" % r.mode)
     execute(r)
     print(r.text())

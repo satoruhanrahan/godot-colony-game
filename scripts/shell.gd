@@ -58,6 +58,28 @@ func _ready() -> void:
 	get_tree().root.size_changed.connect(_layout)
 	_layout()
 
+# A loaded game's world takes the place of the one that was running (SaveSystem.replace_world).
+func set_world(new_world: Node) -> void:
+	if _continue != null:
+		_continue.queue_free()
+		_continue = null
+	_switching = false
+	world = new_world
+	world_viewport.add_child(world)
+	if world.intro_preview:
+		var voyage := Voyage.new()
+		world.add_child(voyage)
+		voyage.landed.connect(_on_landed)
+
+# The start screen's "Continue" (the newest save) and "Load game", while the player has not yet begun to choose.
+var _continue: Node = null
+
+func _offer_continue() -> void:
+	if SaveFiles.newest() == "":
+		return
+	_continue = load("res://scripts/continue_panel.gd").new()
+	add_child(_continue)
+
 # The island seed the search starts from: ISLAND_SEED when it is set (a repeatable game), else a new one each game. GameStart goes on from it until the island holds the guard rails.
 func _first_seed() -> int:
 	var env: String = OS.get_environment("ISLAND_SEED")
@@ -73,6 +95,7 @@ func _start_intro() -> void:
 	var voyage := Voyage.new()
 	world.add_child(voyage)
 	voyage.landed.connect(_on_landed)
+	_offer_continue()
 
 # The player got off at a shore ({} = the old fixed start): fade out, the real world at the site, fade in. `state`: where the ship and the rowboat lie and where he stands (Voyage.get_off).
 func _on_landed(site: Dictionary, state: Dictionary = {}) -> void:

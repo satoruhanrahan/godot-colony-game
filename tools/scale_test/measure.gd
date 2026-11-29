@@ -1,7 +1,7 @@
 extends Node
 
 # One measurement in one process, in the COPY of the project that make_copy.py builds (bigger map, timing wrappers). Environment:
-#   SCALE_TASK  gen | passes | path | save | jobs | lookups | render | colonists
+#   SCALE_TASK  gen | passes | path | save | savegame | jobs | lookups | render | colonists
 #   SCALE_AREA  the area factor (only recorded; the copy already has the size)
 #   SCALE_N     jobs: the number of open jobs; colonists: the number of colonists
 #   SCALE_OUT   a folder for files the task writes (the save file)
@@ -44,6 +44,9 @@ func _ready() -> void:
 		"save":
 			await _make_world(false)
 			await _save()
+		"savegame":
+			await _make_world(false)
+			await _savegame()
 		"jobs":
 			await _make_world(false)
 			await _jobs()
@@ -348,6 +351,70 @@ func _save() -> void:
 	out["world_parse_binary_ms"] = _time(func() -> void: bytes_to_var(packed[0]), 3, 20000.0)
 	out["world_things"] = snap[0]["things"].size()
 	result["save"] = out
+
+# --- The save system (stage 3): the real save and load of this world, 20 colonists --------------------------------------------
+
+func _savegame() -> void:
+	var tree: SceneTree = get_tree()
+	var colony: Node = tree.get_first_node_in_group("colony")
+	var spots: Array = _near_spots(world.get_node("MainCharacter").position, 40, 200.0)
+	for i in 19:
+		colony.spawn_settler(&"woodcutter", spots[i % spots.size()])
+	await _frames(60)
+	var files: GDScript = load("res://scripts/save_files.gd")
+	var system: GDScript = load("res://scripts/save_system.gd")
+	var saver: GDScript = load("res://scripts/world_saver.gd")
+	var ui: Node = tree.root.get_node("Ui")
+	files.root = OS.get_environment("SCALE_OUT") + "/saves"
+	var out: Dictionary = {"colonists": colony.colonists.size()}
+	ui.hold_pause = true
+	ui.update_pause()
+	var captures: Array = []
+	var writes: Array = []
+	var made: Dictionary = {}
+	for i in 5:
+		made = system.save(world, "slot1", "scale", true)
+		captures.append(made["capture_ms"])
+		writes.append(made["write_ms"])
+	out["captures_ms_in_order"] = captures.map(func(v) -> float: return snappedf(v, 0.1))
+	captures.sort()
+	writes.sort()
+	out["capture_ms"] = snappedf(captures[2], 0.1)
+	out["capture_ms_max"] = snappedf(captures[4], 0.1)
+	out["write_ms"] = snappedf(writes[2], 0.1)
+	out["state_kb"] = snappedf(float(made["bytes"]) / 1024.0, 0.1)
+	var before: Dictionary = saver.capture(world)
+	var sums: Dictionary = {"changed": 0, "added": 0, "removed": 0}
+	for key in before["chunks"]:
+		for list in sums:
+			sums[list] += before["chunks"][key][list].size()
+	out["chunks"] = before["chunks"].size()
+	out["things"] = sums
+	var read_ms: Array = []
+	var read: Dictionary = {}
+	for i in 3:
+		var t0: int = Time.get_ticks_usec()
+		read = files.read("slot1")
+		read_ms.append(_ms(t0))
+	read_ms.sort()
+	out["read_ms"] = read_ms[1]
+	var loads: Array = []
+	var problems: Array = []
+	for i in 3:
+		var loaded: Dictionary = await system.replace_world(tree, world, self, read["state"], true)
+		world = loaded["world"]
+		loads.append(loaded["ms"])
+		problems = loaded["problems"]
+	loads.sort()
+	out["load_ms"] = snappedf(loads[1], 0.1)
+	out["load_problems"] = problems.size()
+	out["first_problems"] = problems.slice(0, 5)
+	var after: Dictionary = saver.capture(world)
+	out["identical_after_load"] = files.text_of(before) == files.text_of(after)
+	out["counts_after_load"] = _counts()
+	ui.hold_pause = false
+	ui.update_pause()
+	result["savegame"] = out
 
 func _snapshot() -> Dictionary:
 	var things: Array = []

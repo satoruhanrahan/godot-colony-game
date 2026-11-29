@@ -45,6 +45,8 @@ var intro_preview: bool = false
 var vessel_state: Dictionary = {}
 var landing_site: Dictionary = {}
 var tree_points_override: Array = []
+# A SAVED GAME is being loaded (SaveSystem): the world is made again from the saved seed and nothing of a new game is put in it (no supplies, colonists, bushes or grass); WorldSaver.restore fills it.
+var restoring: bool = false
 var intro_sites: Array = []
 var intro_trees: Array = []
 var intro_attempts: int = 0
@@ -103,6 +105,7 @@ const REMOVED_IN_OPENING: Array[String] = ["Storage", "Sawmill", "House", "Lumbe
 # Lumberjack, for instance, would otherwise claim a tree) and the pit saw reads its start
 # state when it is readied.
 func _enter_tree() -> void:
+	add_to_group("world_root")
 	# The water data first (before any child is readied, so the bushes, grass and everything else placed on the
 	# ground keep out of it); its picture and collision are added once the tree is up.
 	var cabin_node: Node2D = get_node_or_null("Cabin")
@@ -162,6 +165,7 @@ func _enter_tree() -> void:
 		if not vessel_state.is_empty():
 			_add_voyage.call_deferred()
 	if not opening_mode:
+		WorldSaver.mark_scene_things(self)
 		return
 	for node_name in REMOVED_IN_OPENING:
 		var node: Node = get_node_or_null(node_name)
@@ -184,7 +188,8 @@ func _enter_preview(cabin_at: Vector2) -> void:
 	var trees: Array = []
 	var sites: Array = []
 	intro_attempts = 0
-	for k in INTRO_MAX_ATTEMPTS:
+	# (a saved game on the water: the island found then, not searched for again)
+	for k in (0 if restoring else INTRO_MAX_ATTEMPTS):
 		intro_attempts = k + 1
 		var seed_now: int = start_seed + k
 		WaterMap.generate(cabin_at, seed_now, protect, LANDING_MARGIN)
@@ -200,7 +205,11 @@ func _enter_preview(cabin_at: Vector2) -> void:
 			trees = made
 			sites = found_sites
 			break
-	if not found:
+	if restoring:
+		WaterMap.generate(cabin_at, start_seed, protect, LANDING_MARGIN)
+		trees = _compute_trees(cabin_at)["points"]
+		sites = LandingSites.find_sites(trees)
+	elif not found:
 		# (no seed in the range holds every guard rail: the one with most sites is used, and it is said)
 		push_warning("LandingSites: no island in %d seeds from %d holds every guard rail; using seed %d with %d site(s)" % [INTRO_MAX_ATTEMPTS, start_seed, best_seed, maxi(best_count, 0)])
 		WaterMap.generate(cabin_at, best_seed, protect, LANDING_MARGIN)
@@ -311,6 +320,7 @@ func _place_mounds() -> void:
 		m.cell = cell
 		m.flip = i % 2 == 1
 		add_child(m)
+		WorldSaver.mark_generated(self, m, "mound", RockyMound.origin_for(cell))
 		i += 1
 
 # The cell of the finished mine the fixed start made (NONE when there is none).
@@ -331,6 +341,7 @@ func _make_fixed_mine() -> void:
 	entrance.dig_time = dig_time
 	entrance.mine_seed = MineSite.seed_for(island_seed, cell)
 	add_child(entrance)
+	WorldSaver.mark_generated(self, entrance, "mine_entrance")
 
 # The places the mounds (and the fixed start's mine) take, as [centre px, radius px]: the middle of the footprint and its open side, `down` cells below its middle.
 func _mound_spots(radius: float, down: float) -> Array:
@@ -382,6 +393,7 @@ func _place_clay_deposits() -> void:
 		deposit.clay_left = int(ToolConfig.cfg().clay_per_deposit)
 		deposit.position = centre
 		add_child(deposit)
+		WorldSaver.mark_generated(self, deposit, "clay")
 		WaterMap.clay_placed.append(cell)
 		index += 1
 
@@ -393,6 +405,7 @@ func _place_boulders() -> void:
 		b.position = (Vector2(cell) + Vector2(0.5, 0.9)) * 32.0
 		b.quarry_time = boulder_quarry_time
 		add_child(b)
+		WorldSaver.mark_generated(self, b, "boulder")
 		index += 1
 
 func _tree_keep_out(cabin_at: Vector2) -> Array:
@@ -451,6 +464,7 @@ func _place_trees() -> void:
 		tree.position = p
 		add_child(tree)
 		move_child(tree, index)
+		WorldSaver.mark_generated(self, tree, "tree")
 		index += 1
 	tree_layout = {"count": result["points"].size(), "old": trees_original_count, "attempt": result["attempt"], "seed": result["seed"], "report": result["report"], "points": result["points"]}
 
@@ -469,7 +483,7 @@ func supplies_locked() -> bool:
 	return opening_mode and not _first_pit_built
 
 func _process(_delta: float) -> void:
-	if intro_preview:
+	if intro_preview or restoring:
 		return
 	if opening_mode and not _first_pit_built:
 		for pit in SpatialIndex.counted(get_tree().get_nodes_in_group("pit_saws")):
@@ -518,7 +532,7 @@ func _add_water_layer() -> void:
 	if cam != null and WaterMap.active:
 		cam.set_outdoor_limits(Rect2i(WaterMap.origin.x * WaterMap.TILE, WaterMap.origin.y * WaterMap.TILE, WaterMap.cols * WaterMap.TILE, WaterMap.rows * WaterMap.TILE))
 	# whatever the scene or the opening put where the ocean is moves to the nearest land (reported once)
-	if not intro_preview:
+	if not intro_preview and not restoring:
 		_fit_to_island.call_deferred()
 
 # What was moved to fit the island (IslandFit): [{"name", "from", "to", "why"}].
@@ -776,9 +790,11 @@ func _scatter(kind: StringName, count: int, seed_value: int) -> void:
 		FoodItems.spawn(kind, self, p)
 
 func _ready() -> void:
+	add_child(SaveSystem.new())
 	if intro_preview or not opening_mode:
 		return
-	place_food_start.call_deferred()
+	if not restoring:
+		place_food_start.call_deferred()
 	var landing: Marker2D = get_node("LandingPoint")
 	var player: Node2D = get_node("MainCharacter")
 	player.position = landing.position + player_start_offset

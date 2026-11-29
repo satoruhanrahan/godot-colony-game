@@ -49,6 +49,7 @@ extends Node
 # not over the ocean, and (once per world) the coast rule: nothing is placed green in or within a cell of the ocean (the edge rule is the coast), the old map edges are still
 # refused with a reason, and a place well inland is never refused as "edge" or "shore". The letter that opens when a ship docks stops the game: a scripted reader sends a
 # reply or closes it with Esc after a second, and flags a game that moves while it is open, or stays stopped after it is closed.
+# SCENARIO 13 (saving and loading): see the end of the file.
 # TOOL WEAR, THE FORGE AND THE SMITH (every scenario has the fast wear on; the Smith is a role of scenario 1 and of the role switching; the "big" start has a Forge): with a Smith in
 # the run, worn tools are made in the box (a few below 50 %), iron and branches lie by the forge and he mends them; with nobody to mend, the scripted player makes the worn tools
 # good again every 25 s (as if at the forge by hand). Checked every second: a tool lost or duplicated (the counts above), a tool that got more durable with no repair, making or
@@ -102,7 +103,7 @@ extends Node
 # over the boardwalk.
 # It uses GameClock's self-check helpers (_c7_*, _c8_*, _c9_*, _c14_*, _c17_*, _c18_*) to build the worlds, so it needs game_clock.gd.
 
-const CATEGORIES: Array = ["invisible", "stuck", "items", "claims", "jobs", "animation", "needs", "ui", "errors"]
+const CATEGORIES: Array = ["invisible", "stuck", "items", "claims", "jobs", "animation", "needs", "ui", "errors", "save"]
 const ROLES: Array = [&"lumberjack", &"sawyer", &"builder", &"hauler", &"farmer", &"cook", &"smith"]
 const TOOL_KINDS: Array = [&"axe", &"hammer", &"shovel", &"hoe", &"sickle", &"fire_starter", &"bucket", &"seed_bag", &"dough_board", &"pickaxe"]
 const MAP: Rect2 = Rect2(-176, -176, 992, 992)   # (the island and its ring of ocean: 30 x 30 cells from (-5, -5); people are checked against the ocean itself)
@@ -315,6 +316,8 @@ func _run_all() -> void:
 					OS.set_environment("BB_NO_FEAR", "0")
 					await _run_one(st, [&"lumberjack", &"builder", &"hauler"], "fear")
 					OS.set_environment("BB_NO_FEAR", _fear_env)
+				13:
+					await _run_saveload(st)
 
 
 # --- The worlds --------------------------------------------------------------------------------------------------------------------
@@ -4160,6 +4163,285 @@ func _check_miners() -> void:
 			_mn_events["torch_off"] = int(_mn_events.get("torch_off", 0)) + 1
 	else:
 		_mn_events["torch_off"] = 0
+
+# --- Scenario 13: saving and loading (save_system.gd) ---------------------------------------------------------------------------------------------------------
+# A short game with a handful of colonists, interfered with all the time (roles, stances, sleep, ships and letters, marks, blueprints, the mine, dragging); every so often it is saved, the world
+# is thrown away, the save is loaded and compared: the state read from the new world and the tools in it must be what they were. Then play goes on in the loaded world under all the usual checks.
+
+var _sv_saves: int = 0
+var _sv_skipped: int = 0
+var _sv_asleep: int = 0
+var _sv_letters: int = 0
+var _sv_busy: int = 0
+var _sv_capture_ms: float = 0.0
+var _sv_load_ms: float = 0.0
+var _sv_bytes: int = 0
+
+func _sv_differences(a: Variant, b: Variant, path: String, out: Array) -> void:
+	if out.size() >= 5:
+		return
+	if a is Dictionary and b is Dictionary:
+		for k in a:
+			if not b.has(k):
+				out.append("%s/%s gone" % [path, k])
+			else:
+				_sv_differences(a[k], b[k], "%s/%s" % [path, k], out)
+		for k in b:
+			if not a.has(k):
+				out.append("%s/%s new" % [path, k])
+	elif a is Array and b is Array:
+		if a.size() != b.size():
+			out.append("%s had %d, now %d" % [path, a.size(), b.size()])
+		for i in mini(a.size(), b.size()):
+			_sv_differences(a[i], b[i], "%s[%s]" % [path, str(a[i]["id"]) if a[i] is Dictionary and a[i].has("id") else str(i)], out)
+	elif str(a) != str(b):
+		out.append("%s: %s -> %s" % [path, str(a).left(80), str(b).left(80)])
+
+# The "big" start's things (the kit), remembered as where they stand and found again in the loaded world.
+func _sv_places(value: Variant) -> Variant:
+	if value is Dictionary:
+		var d: Dictionary = {}
+		for k in value:
+			d[k] = _sv_places(value[k])
+		return d
+	if typeof(value) == TYPE_OBJECT:
+		if is_instance_valid(value) and value is Node2D:
+			return {"~node": (value.get_script() as Script).resource_path if value.get_script() != null else "", "~at": value.global_position}
+		return null
+	return value
+
+func _sv_found(value: Variant) -> Variant:
+	if value is Dictionary and value.has("~node"):
+		var best: Node = null
+		var best_d: float = 2.0
+		for n in world.find_children("*", "Node2D", true, false):
+			if n.get_script() != null and (n.get_script() as Script).resource_path == value["~node"] and n.global_position.distance_to(value["~at"]) < best_d:
+				best_d = n.global_position.distance_to(value["~at"])
+				best = n
+		return best
+	if value is Dictionary:
+		var d: Dictionary = {}
+		for k in value:
+			var found: Variant = _sv_found(value[k])
+			if found != null:
+				d[k] = found
+		return d
+	return value
+
+# Everything of the bug-bash that held on to a node of the old world takes the new one's.
+func _sv_rebind() -> void:
+	clock = get_tree().get_first_node_in_group("game_clock")
+	colony = get_tree().get_first_node_in_group("colony")
+	player = get_tree().get_first_node_in_group("player")
+	friend = null
+	for c in colony.colonists:
+		if c.is_friend:
+			friend = c
+	if friend == null and not colony.colonists.is_empty():
+		friend = colony.colonists[0]
+	box = get_tree().get_first_node_in_group("toolboxes")
+	if not colony.colonist_removed.is_connected(_on_colonist_removed):
+		colony.colonist_removed.connect(_on_colonist_removed)
+	clock._c7_quiet_npcs(world, true)
+	var picker_node: Node = get_tree().get_first_node_in_group("colonist_picker")
+	if picker_node != null:
+		picker_node.override_world = Vector2(-9999.0, -9999.0)
+	var vg = get_tree().get_first_node_in_group("colonist_view_guard")
+	if vg != null:
+		vg.set_process(false)
+	_supplied_ids = {}
+	_msg_pending = {}
+	_msg_until = -1.0
+	_tool_msg_until = -1.0
+	_settler_move = {}
+	_ship_state_since = {}
+	_filling_since = {}
+	_seedless_since = -1.0
+
+func _sv_round_trip() -> void:
+	if SaveSystem.can_save(world) != "" or friend == null or friend.dead:
+		_sv_skipped += 1
+		return
+	var letter: bool = Ui.reading_letter
+	var asleep: bool = player.state == player.State.SLEEPING
+	var busy: int = colony.colonists.filter(func(c) -> bool: return c.order_ai.work_job != null).size()
+	Ui.hold_pause = true
+	Ui.update_pause()
+	var before: Dictionary = WorldSaver.capture(world)
+	var tools_before: Dictionary = _count_items()
+	var made: Dictionary = SaveSystem.save(world, "slot1", "bugbash", true)
+	var read: Dictionary = SaveFiles.read("slot1")
+	if not bool(made.get("ok", false)) or not bool(read["ok"]):
+		flag("save", "write", "the game could not be saved and read back: %s %s" % [made.get("error", ""), read["error"]])
+		Ui.hold_pause = false
+		Ui.update_pause()
+		return
+	var places: Dictionary = _sv_places(kit)
+	var loaded: Dictionary = await SaveSystem.replace_world(get_tree(), world, self, read["state"], true)
+	world = loaded["world"]
+	_sv_rebind()
+	kit = _sv_found(places)
+	var after: Dictionary = WorldSaver.capture(world)
+	var tools_after: Dictionary = _count_items()
+	var diff: Array = []
+	_sv_differences(before, after, "", diff)
+	if not diff.is_empty():
+		flag("save", "differs:" + str(diff[0]).left(40), "the loaded game differs from the saved one: %s" % str(diff))
+	if OS.get_environment("BB_TRACE") != "":
+		_note("trace: save %d, tools %s, held %s" % [_sv_saves + 1, str(tools_after), str(colony.colonists.map(func(c) -> String: return "%s:%s" % [c.display_name, c.order_ai.tools.held]))])
+	if str(tools_before) != str(tools_after):
+		flag("save", "tools", "the tools in the world changed over a load: %s -> %s" % [str(tools_before), str(tools_after)])
+	if not bool(loaded["ok"]):
+		flag("save", "problems", "loading reported: %s" % str(loaded["problems"]))
+	if letter != Ui.reading_letter:
+		flag("save", "letter", "a letter open at the save was %s after the load" % ("not open" if letter else "open"))
+	if asleep != (player.state == player.State.SLEEPING):
+		flag("save", "sleep", "the player was %s at the save and is not after the load" % ("asleep" if asleep else "awake"))
+	_sv_saves += 1
+	_sv_asleep += 1 if asleep else 0
+	_sv_letters += 1 if letter else 0
+	_sv_busy += busy
+	_sv_capture_ms = maxf(_sv_capture_ms, float(made.get("capture_ms", 0.0)))
+	_sv_load_ms = maxf(_sv_load_ms, float(loaded["ms"]))
+	_sv_bytes = maxi(_sv_bytes, int(SaveSystem.last_save.get("bytes", 0)))
+	Ui.hold_pause = false
+	Ui.update_pause()
+	if friend != null:
+		_reset_checks()
+
+func _sv_event() -> void:
+	var here: Array = colony.colonists.filter(func(c) -> bool: return is_instance_valid(c) and not c.dead)
+	if here.is_empty() or player.state != player.State.FREE:
+		return
+	var who: Node = here[rng.randi() % here.size()]
+	match rng.randi() % 10:
+		0:
+			if not who.fear.active:
+				who.orders.roles.clear()
+				who.orders.roles.append(ROLES[rng.randi() % ROLES.size()])
+		1:
+			who.set_stance([0, 0, 1, 2, 3][rng.randi() % 5])
+		2:
+			if player.inside_building == null and not player.transitioning and not player.hands_occupied():
+				player.rest.value = 22.0
+				player._begin_sleep(clock.sleep_rate_outdoors(), "bugbash: the player sleeps")
+		3:
+			colony.ship.call_ship_now()
+		4:
+			var standing: Array = get_tree().get_nodes_in_group("trees").filter(func(t) -> bool: return t.is_standing())
+			if not standing.is_empty():
+				var task: Dictionary = colony.anyone.orders.ensure_task(&"chop")
+				var pick: Node = standing[rng.randi() % standing.size()]
+				if not task["trees"].has(pick):
+					task["trees"].append(pick)
+		5:
+			var mine: Node = get_tree().get_first_node_in_group("mine_entrances")
+			if mine != null and not who.fear.active:
+				var room: MineInterior = mine.get_interior()
+				for f in room.floor_cells():
+					var next: Vector2i = f + MineInterior.DIRS4[rng.randi() % 4]
+					if room.is_diggable_kind(next) and room.marks_count() < 6:
+						room.mark_cell(next)
+				who.orders.roles.clear()
+				who.orders.roles.append(&"miner")
+		6:
+			if player.inside_building == null and not player.hands_occupied() and not player.dragger.is_dragging():
+				var stones: Array = get_tree().get_nodes_in_group("large_stones").filter(func(s) -> bool: return not s.is_claimed() and s.global_position.x < 1500.0)
+				if not stones.is_empty():
+					var s: Node2D = stones[rng.randi() % stones.size()]
+					player.position = s.position + Vector2(-14, 2)
+					player.take_stone(s)
+		7:
+			if player.dragger.is_dragging():
+				player.drop_log()
+			elif colony.colonists.size() < 8:
+				colony.spawn_settler(SettlerData.random_background(rng), _ashore_spot())
+		8:
+			if get_tree().get_nodes_in_group("buildings").size() < 8:
+				var type: String = ["table", "crate", "grinding_stone", "campfire", "torch"][rng.randi() % 4]
+				var bp: Node2D = (load("res://scenes/Building.tscn") as PackedScene).instantiate()
+				bp.building_type = load("res://assets/%s_type.tres" % type)
+				bp.position = _free(_supply_here() + Vector2(rng.randf_range(-90.0, 90.0), rng.randf_range(-60.0, 60.0)), Vector2(44, 30))
+				world.add_child(bp)
+		9:
+			who.hunger.value = rng.randf_range(15.0, 35.0)
+			if rng.randf() < 0.4:
+				_bb_set_time(clock.day, 0.66)
+				_morning_at = _t_run + 60.0
+
+func _run_saveload(st: String) -> void:
+	state_name = st
+	_sv_saves = 0
+	_sv_skipped = 0
+	_sv_asleep = 0
+	_sv_letters = 0
+	_sv_busy = 0
+	await _new_world(st)
+	Engine.time_scale = speed
+	_play_roles = ROLES
+	_fear_kind = false
+	_setup_mine("saveload")
+	_setup_chain("saveload", false)
+	await _setup_miners("saveload")
+	for i in 4:
+		var c: Node = colony.spawn_settler(SettlerData.random_background(rng), _ashore_spot() + Vector2(float(i) * 9.0 - 14.0, 0.0))
+		c.fear.calm()
+		c.orders.roles.clear()
+		c.orders.roles.append([&"lumberjack", &"hauler", &"builder", &"farmer"][i])
+	friend.orders.roles.append(&"sawyer")
+	_morning_at = -1.0
+	_carry_end_at = -1.0
+	_panel_end_at = -1.0
+	_panel_hold = false
+	_placed_bps = []
+	_reset_checks()
+	_note("run %d: %s on the %s start (saving and loading)" % [_runs, scenario_name, st])
+	_t_run = 0.0
+	var next_supply: float = 0.0
+	var next_event: float = 8.0
+	var next_save: float = 15.0
+	var real0: int = Time.get_ticks_msec()
+	# (the run's length is the time played, not the clock's: the player's sleeps move the clock a long way in a moment)
+	while _t_run < minutes * 60.0 and Time.get_ticks_msec() - real0 < 30 * 60 * 1000:
+		await get_tree().process_frame
+		if friend == null or not is_instance_valid(friend):
+			break
+		var ff: Node = get_node_or_null("/root/FastForward")
+		if (ff == null or not ff.locked) and not is_equal_approx(Engine.time_scale, speed):
+			Engine.time_scale = speed
+		var delta: float = get_process_delta_time()
+		_t_run += delta
+		_check_frame(delta)
+		_sec_left -= delta
+		if _sec_left <= 0.0:
+			_sec_left = 1.0
+			_check_second()
+		if _t_run >= next_supply:
+			next_supply = _t_run + 25.0
+			await _supply()
+		if _t_run >= next_event:
+			_sv_event()
+			next_event = _t_run + rng.randf_range(5.0, 12.0)
+		if _morning_at >= 0.0 and _t_run >= _morning_at:
+			_morning_at = -1.0
+			_bb_set_time(clock.day + 1, 0.1)
+		# (every half minute or so; at once while the player sleeps or a letter is open, once for each)
+		var odd_moment: bool = _t_run >= next_save - 20.0 and (player.state == player.State.SLEEPING or Ui.reading_letter) and rng.randf() < 0.05
+		if _t_run >= next_save or odd_moment:
+			next_save = _t_run + rng.randf_range(25.0, 45.0)
+			await _sv_round_trip()
+		else:
+			_read_letter_tick(delta)
+		if friend.dead:
+			flag("needs", "friend dead", "the friend died (hunger %.0f rest %.0f)" % [friend.hunger.value, friend.rest.value])
+			break
+	Engine.time_scale = 1.0
+	_collect_errors()
+	if _sv_saves < 6:
+		flag("save", "too few", "only %d save-and-load round(s) were made (%d put off)" % [_sv_saves, _sv_skipped])
+	_note("save run: %d save-and-load rounds (%d with the player asleep, %d with a letter open, %d colonist jobs under way in all), %d put off; capture up to %.1f ms, load up to %.0f ms, state up to %.1f KB; %d colonist(s) at the end" % [_sv_saves, _sv_asleep, _sv_letters, _sv_busy, _sv_skipped, _sv_capture_ms, _sv_load_ms, _sv_bytes / 1024.0, colony.colonists.size()])
+	_note("run %d done: %.0f game seconds in %.0f real seconds" % [_runs, _t_run, (Time.get_ticks_msec() - real0) / 1000.0])
+	_stats[scenario_name + "/" + st] = {"game_s": _t_run}
 
 # --- Scenario 12: the first day's fear (colonist_fear.gd) ---------------------------------------------------------------------------------------------------
 

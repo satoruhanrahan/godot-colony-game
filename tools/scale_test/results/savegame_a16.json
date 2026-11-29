@@ -1,0 +1,83 @@
+{
+ "name": "savegame_a16",
+ "task": "savegame",
+ "area": 16,
+ "n": 0,
+ "mode": "headless",
+ "seconds": 20.7,
+ "ok": true,
+ "script_errors": 0,
+ "first_errors": [],
+ "timed_out": false,
+ "launcher": [
+  "exit 0 after 20 s; output in C:\\Users\\Sator\\AppData\\Local\\Temp\\colony_scale\\out\\savegame_a16",
+  "processes: 1 started here, 0 of them still running",
+  "  your editor (left alone): 22768"
+ ],
+ "data": {
+  "area": 16,
+  "counts": {
+   "berry_bushes": 449,
+   "boulders": 156,
+   "build_blockers": 161,
+   "cells": 23104,
+   "clay_deposits": 22,
+   "grass_patches": 539,
+   "ground_items": 903,
+   "land_cells": 17028,
+   "land_square": 134,
+   "map": "152x152",
+   "nodes": 6596,
+   "objects": 10205,
+   "rocky_mounds": 1,
+   "trees": 485
+  },
+  "display": "headless",
+  "enter_tree_ms": 1568.001,
+  "first_frames_ms": 1178.755,
+  "instantiate_ms": 6.165,
+  "n": 0,
+  "savegame": {
+   "capture_ms": 47.7,
+   "capture_ms_max": 54.8,
+   "captures_ms_in_order": [
+    54.8,
+    45.1,
+    47.6,
+    50.2,
+    47.7
+   ],
+   "chunks": 81,
+   "colonists": 20,
+   "counts_after_load": {
+    "berry_bushes": 449,
+    "boulders": 156,
+    "build_blockers": 161,
+    "cells": 23104,
+    "clay_deposits": 22,
+    "grass_patches": 539,
+    "ground_items": 903,
+    "land_cells": 17028,
+    "land_square": 134,
+    "map": "152x152",
+    "nodes": 6771,
+    "objects": 10343,
+    "rocky_mounds": 1,
+    "trees": 485
+   },
+   "first_problems": [],
+   "identical_after_load": true,
+   "load_ms": 1732.1,
+   "load_problems": 0,
+   "read_ms": 22.742,
+   "state_kb": 579.2,
+   "things": {
+    "added": 1898,
+    "changed": 0,
+    "removed": 0
+   },
+   "write_ms": 111.5
+  },
+  "task": "savegame"
+ }
+}

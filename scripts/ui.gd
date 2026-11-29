@@ -89,9 +89,12 @@ func is_paused() -> bool:
 # buttons and their sounds on the UI bus) keeps running while paused.
 var reading_letter: bool = false
 
+# A game being loaded holds the world still while it is put together (save_system.gd).
+var hold_pause: bool = false
+
 func update_pause() -> void:
 	var menu: bool = pause_menu != null and pause_menu.paused
-	var want: bool = menu or reading_letter
+	var want: bool = menu or reading_letter or hold_pause
 	if get_tree().paused != want:
 		get_tree().paused = want
 	AudioManager.hold(want)
@@ -603,6 +606,11 @@ func escape_pressed() -> String:
 		last_escape = "ignored (game over)"
 		return last_escape
 	if pause_menu != null and pause_menu.paused:
+		# (the save / load panel is on top of the pause menu: it goes first)
+		if pause_menu.saves_open():
+			pause_menu.close_saves()
+			last_escape = "closed the save panel"
+			return last_escape
 		pause_menu.resume()
 		last_escape = "resumed"
 		return last_escape

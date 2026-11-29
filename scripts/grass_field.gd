@@ -18,6 +18,8 @@ const GRASS_SCENE: PackedScene = preload("res://scenes/GrassPatch.tscn")
 @export var only_in_opening_mode: bool = true
 
 func _ready() -> void:
+	if get_parent().get("restoring") == true:
+		return
 	# After the main scene has taken out what the opening removes.
 	_spawn.call_deferred()
 

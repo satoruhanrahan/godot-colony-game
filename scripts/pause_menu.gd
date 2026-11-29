@@ -9,6 +9,8 @@ extends Node
 # up and carries on after. The screen dims behind a themed panel: the day and time, Resume, Sound on/off (the same as M)
 # and Restart (which asks first).
 #
+# SAVE and LOAD open the save panel (save_panel.gd) in the menu's place; Esc, Back or a click outside it come back.
+#
 # Esc closes an open panel first (the build menu, ...: Ui.register_closable) and only then pauses. Pause is not available
 # on the game-over screen. Debug keys do nothing while paused (the world is not running).
 
@@ -26,6 +28,12 @@ var _restart_button: Button
 var _confirm_box: VBoxContainer
 var _main_box: VBoxContainer
 var _tween: Tween
+# The save / load panel, and the buttons that open it.
+var saves: SavePanel = null
+var save_button: Button = null
+var load_button: Button = null
+# The load panel opened from the start screen (no pause menu behind it): closing it resumes.
+var _direct: bool = false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -70,6 +78,15 @@ func _build() -> void:
 	_main_box.add_theme_constant_override("separation", Ui.px(8))
 	box.add_child(_main_box)
 	_main_box.add_child(_make_button("Resume", resume))
+	# (side by side: a row each did not fit the smallest window)
+	var files := HBoxContainer.new()
+	files.add_theme_constant_override("separation", Ui.px(8))
+	_main_box.add_child(files)
+	save_button = _make_button("Save game", func() -> void: open_saves("save"))
+	load_button = _make_button("Load game", func() -> void: open_saves("load"))
+	for b in [save_button, load_button]:
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		files.add_child(b)
 	_sound_button = _make_button("Sound: on", _toggle_sound)
 	_main_box.add_child(_sound_button)
 	_restart_button = _make_button("Restart", _ask_restart)
@@ -86,6 +103,14 @@ func _build() -> void:
 	_confirm_box.add_child(ask)
 	_confirm_box.add_child(_make_button("Yes, restart", _restart))
 	_confirm_box.add_child(_make_button("Cancel", _cancel_restart))
+	saves = SavePanel.new()
+	saves.visible = false
+	_center.add_child(saves)
+	saves.back.connect(close_saves)
+	# (a click on the dimmed world beside the save panel closes it)
+	_dim.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.pressed and saves_open():
+			close_saves())
 	# the corner button
 	_button = Button.new()
 	_button.icon = load("res://ui/icon_pause.png") if ResourceLoader.exists("res://ui/icon_pause.png") else null
@@ -144,10 +169,33 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	# (Esc is the Ui's, in one place: Ui.escape_pressed.)
 	if event.keycode == PAUSE_KEY and not event.ctrl_pressed and not event.alt_pressed:
-		if Ui.game_over != null:
+		if Ui.game_over != null or saves_open():
 			return
 		toggle()
 		get_viewport().set_input_as_handled()
+
+func saves_open() -> bool:
+	return saves != null and saves.visible
+
+func open_saves(mode: String) -> void:
+	_cancel_restart()
+	_panel.visible = false
+	saves.open(mode)
+
+# The load panel straight from the start screen.
+func open_load_from_start() -> void:
+	if not paused:
+		_apply(true)
+	_direct = true
+	open_saves("load")
+
+func close_saves() -> void:
+	saves.visible = false
+	_panel.visible = true
+	Ui.sfx("ui_close")
+	if _direct:
+		_direct = false
+		resume()
 
 func toggle() -> void:
 	if Ui.game_over != null:
@@ -165,6 +213,10 @@ func _apply(value: bool) -> void:
 		return
 	paused = value
 	_cancel_restart()
+	_direct = false
+	if saves != null:
+		saves.visible = false
+		_panel.visible = true
 	if paused:
 		_refresh_text()
 		Ui.update_pause()

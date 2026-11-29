@@ -182,7 +182,7 @@ func _build_world() -> void:
 		# (a pier that was placed before the world was built (a test, the bug-bash) is taken in now)
 		if pier_node != null and is_instance_valid(pier_node) and pier_node.state == pier_node.State.BUILT:
 			on_pier_built(pier_node)
-		elif _world.get("vessel_state") is Dictionary and not (_world.get("vessel_state") as Dictionary).is_empty() and colony != null:
+		elif _world.get("restoring") != true and _world.get("vessel_state") is Dictionary and not (_world.get("vessel_state") as Dictionary).is_empty() and colony != null:
 			# (a landing the player chose: the friend is held out of the world until he steps ashore beside the player, a moment later)
 			colony.hold_friend = true
 			_friend_steps_ashore.call_deferred()
@@ -613,7 +613,11 @@ func _process(delta: float) -> void:
 			_depart()
 		if state == State.DEPARTING and t >= slide_clock_seconds * 2.0 + dock_len:
 			_gone()
-	# the ship's place on its slide
+	_place(now, base_dock_len, dock_len)
+	_tick_landing(delta)
+
+# The ship's place on its slide, and the rowboat's.
+func _place(now: float, base_dock_len: float, dock_len: float) -> void:
 	if state == State.ARRIVING:
 		ship.slide = (now - arrived_at) / slide_clock_seconds
 	elif state == State.DOCKED:
@@ -623,7 +627,13 @@ func _process(delta: float) -> void:
 	else:
 		ship.slide = 0.0
 	_boat_progress(now, base_dock_len)
-	_tick_landing(delta)
+
+# Only the places, with nothing of the schedule done (a loaded game: save_system.gd).
+func place_by_clock() -> void:
+	if ship == null:
+		return
+	var base: float = _day_length() * dock_days
+	_place(_now(), base, base + (BOAT_ROW_SECONDS if mode == Mode.OFFSHORE else 0.0))
 
 # The player's own ship lies in the pier's berth: the scheduled ship cannot dock (it waits until the berth is free).
 func _berth_blocked() -> bool:

@@ -18,6 +18,8 @@ const BUSH_SCENE: PackedScene = preload("res://scenes/BerryBush.tscn")
 @export var only_in_opening_mode: bool = false
 
 func _ready() -> void:
+	if get_parent().get("restoring") == true:
+		return
 	# After the main scene has taken out what the opening removes, and the grass has been scattered.
 	_spawn.call_deferred()
 

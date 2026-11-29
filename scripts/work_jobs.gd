@@ -1628,6 +1628,13 @@ static func pick(colonist) -> JobBoardScript.Job:
 		cj.setup(colonist, {}, &"")
 		if cj.claim(colonist):
 			return cj
+	# (after a load: the job he was on first, if it can still be done)
+	if not ai.resume_goal.is_empty():
+		var goal: Dictionary = ai.resume_goal
+		ai.resume_goal = {}
+		var resumed: RefCounted = load("res://scripts/world_saver.gd").resume_job(colonist, goal)
+		if resumed != null:
+			return resumed
 	for task in orders.tasks.duplicate():
 		var job: JobBoardScript.Job = _task_job(colonist, task)
 		if job != null:

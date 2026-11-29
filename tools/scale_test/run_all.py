@@ -29,7 +29,7 @@ RENDERS = {"render", "colonists"}
 def plan(areas, only, colony_areas):
     runs = []
     for a in areas:
-        for task in ("gen", "passes", "path", "save", "render"):
+        for task in ("gen", "passes", "path", "save", "savegame", "render"):
             runs.append((task, a, 0))
         for n in JOB_COUNTS:
             runs.append(("jobs", a, n))

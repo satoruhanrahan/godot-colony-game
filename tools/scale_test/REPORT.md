@@ -620,3 +620,51 @@ Reading the tables:
     python tools/scale_test/stage2_run.py               # about 45 minutes, quiet and headless
     python tools/scale_test/stage2_summary.py --into
     python tools/run_game.py check 56 --timeout 2700
+
+## Stage 3: Save system (done 2026-11-29)
+
+### Format
+- One folder per save under `user://saves/`: `slot1`, `slot2`, `slot3`, `auto`. In it: `header.json` (save_version, game_version, name, real time, game day and time, colonist count, place, state size and MD5), `state.json`, `thumb.png` (160 x 90, the world without the menus; none in a headless run).
+- **JSON**, tab-indented: a state is 2 to 65 KB at today's size and 579 KB at 16x, so a binary form would gain little, and a readable file can be checked and compared. Fractions are rounded to 8 places and whole ones written as integers, so save, load, save gives the same text. Engine types JSON lacks are tagged (`~v2`, `~v2i`, `~sn`, `~r2`).
+- **Writing** goes to `<slot>.new`, is read back and compared, then the previous good save is renamed to `<slot>.bak` and the new folder takes its name. A broken save never replaces a good backup. A damaged file (size, checksum, JSON, missing part) or one from a newer version gives a message in the panel; "Load earlier copy" reads the backup.
+- **Versions:** `save_version` (now 1); `SaveFiles._migrate` runs `migrate_vN_to_vN+1` in turn (`migrate_v1_to_v2` is empty).
+- **World = seed + changes.** The seed, the landing choice and the scatter numbers make the island again. Only what differs is stored, in chunks of 16 x 16 cells: `removed` (ids the seed makes that are gone), `changed`, `added`. Every thing has a stable id (`g:kind:x,y` from the seed, `s:name` written into the scene, `o:N` others, `c:N` colonists) and `settlement_id` 0.
+
+### Saved (primary state)
+- **World:** seed, preview or live world, opening mode, size, landing site, the vessel state, the previewed trees, scatter numbers; every changed, removed or added thing: trees (stage, hits, falling, logs, where the trunk lies), boulders and clay (charges, what is left, partial progress), mounds, the mine entrance, bushes, grass, rubble, loose items and tools (durability, seeds, scoops), saw blades, baskets, dough boards, piles, bundles, beds, large stones.
+- **Buildings and blueprints:** type, place, state, delivered materials, progress, residents, pier and mine-site cells; Storage and Sawmill stocks; pit saw (stage, blade and its wear, progress, timer); crate and toolbox contents; Forge, charcoal burn and bloomery contents and running work; campfire; grinding stone; torches; things on tables.
+- **Colonists:** name, palette, friend, background, place and facing, indoors / bed / asleep outside / arriving / dead, home and bed, energy and food, held item, dragged log or stone, pocket torches, stance, post, roles, tasks (designation marks), fear, leaving, nights without a bed, the current job as a goal.
+- **Player:** place, facing, building or mine, sleeping, needs, held things, what is dragged.
+- **Mine:** seed, size, dug cells, ore, remembered cells, marks, partly dug cells.
+- **Ship, rowboat, voyage:** schedule and phase, offer and reply, letters, settlers still to land, supplies, anchorage, gangplank, random state; voyage mode, vessel positions, rowboat cargo, hints said.
+- **Other:** day, time and clock speed; unlocks and stars; farm plots; opening hints; fast-forward speed; the open letter; production totals; the colony's tasks and random state.
+
+### Rebuilt on load (never saved)
+Spatial index, navigation grids, mine grid, water map, ocean distance and bands, lights, the pier's walkable cells, room scenes and their drawn stock, paths, jobs, job-board entries, claims and reservations, tool reservations, colonist count label, panels, outlines. The index and navigation consistency checks run once after each load.
+
+### Written in released form (restarts after a load)
+- A walk, a meal in progress or a work swing: the colonist stands where they are and takes the saved job goal up again. Claims are dropped and the job board gives them out again.
+- A tool borrowed for one action and a toolbox carried by two: set down or put back.
+- A running pit saw: loaded, with the sawn time kept.
+- Work held by presses (Forge repair or hand work, grinding, kneading): the press count starts again; nothing is used up. Partial digging, quarrying and clay are kept.
+- A player asleep: the sleep and its time skip begin again.
+
+### Not saved
+Speech bubbles, messages on screen, panels other than the open letter, the camera (it centres on the player), global random numbers (what happens after a load can differ from what would have happened). Seed-made things that are unchanged are not stored, so a later change to the island or scatter generator would move them under an old save; such a change needs a version step.
+
+### Times and sizes
+`python tools/scale_test/run_all.py --only savegame --areas 1,16 --force` (headless, debug build, 20 colonists, medians; 16x is the throwaway copy with 485 trees, 903 loose items and 1,898 stored entries).
+
+| | 1x | 16x |
+|---|--:|--:|
+| state file, KB | 44.6 | 579 |
+| main thread per save (read the world), ms | 3.6 (worst 7.1) | 48 (worst 55) |
+| writing thread, ms | 29 | 112 |
+| read and check the files, ms | 2.6 | 23 |
+| load, world freed to world ready, ms (behind the fade) | 292 | 1,732 |
+| same state after the load | yes | yes |
+
+The first save once held the game for about 340 ms while job scripts were compiled; they are now compiled when the game starts, and the rounding of values runs on the writing thread.
+
+### Checks
+World 57 (`scripts/save_check.gd`, 11 items and the menus) and bug-bash scenario 13 (play, save, load, compare, play on). `BB_SAVE_DIR` keeps test saves out of the player's folder.
